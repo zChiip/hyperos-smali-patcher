@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HyperOS / DSV Patcher CI</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #121212;
+      color: #f1f1f1;
+      margin: 0;
+      padding: 20px;
+    }
+    .container {
+      max-width: 580px;
+      margin: 0 auto;
+    }
+    h2 {
+      margin: 0 0 14px;
+      font-size: 20px;
+    }
+    .card {
+      background: #1f1f1f;
+      padding: 18px;
+      border-radius: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      border: 1px solid #2e2e2e;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    label {
+      font-size: 13px;
+      color: #cccccc;
+      font-weight: 500;
+    }
+    input[type="text"],
+    input[type="password"],
+    select {
+      width: 100%;
+      padding: 11px 12px;
+      border-radius: 9px;
+      border: 1px solid #383838;
+      background: #141414;
+      color: #ffffff;
+      font-size: 14px;
+    }
+    .file-box {
+      border: 1px dashed #4a4a4a;
+      background: #171717;
+      border-radius: 10px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .file-btn {
+      display: inline-block;
+      background: #2b2b2b;
+      color: #fff;
+      border: 1px solid #444;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      text-align: center;
+      cursor: pointer;
+    }
+    .file-btn:hover {
+      background: #363636;
+    }
+    input[type="file"] {
+      display: none;
+    }
+    .file-list {
+      font-size: 12px;
+      color: #a5d6a7;
+      word-break: break-word;
+    }
+    button.primary {
+      padding: 12px;
+      border-radius: 10px;
+      border: none;
+      background: #2e7d32;
+      color: #ffffff;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button.primary:hover:not(:disabled) {
+      background: #388e3c;
+    }
+    button.primary:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    pre {
+      margin: 0;
+      background: #0d0d0d;
+      padding: 12px;
+      border-radius: 9px;
+      border: 1px solid #262626;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 12px;
+      line-height: 1.45;
+      color: #9be7a0;
+      max-height: 260px;
+      overflow-y: auto;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>Patcher CI (Opções 14 a 19)</h2>
+    <div class="card">
+      <div class="field">
+        <label for="repo">Repositório (owner/repo)</label>
+        <input id="repo" type="text" placeholder="ex: zChiip/hyperos-smali-patcher" autocomplete="off" />
+      </div>
+
+      <div class="field">
+        <label for="token">GitHub Token (Fine-grained PAT com Contents + Actions: Read/Write)</label>
+        <input id="token" type="password" placeholder="github_pat_..." autocomplete="off" />
+      </div>
+
+      <div class="field">
+        <label for="mode">Opção de Patch</label>
+        <select id="mode">
+          <option value="dsv16">14 - DSV (Android 16 e 17)</option>
+          <option value="sysfix">15 - Correcao Internal Error Android System</option>
+          <option value="fpsprops">16 - Spoof Games unlock Graficos e FPS</option>
+          <option value="devicelevel">17 - Unlock DeviceLevel (v:1,c:3,g:3)</option>
+          <option value="oneplus_clock">18 - Relogio OnePlus</option>
+          <option value="fix_notif_delay">19 - Fix Delay Notificações</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="androidVersion">Versão do Android</label>
+        <select id="androidVersion">
+          <option value="17">Android 17</option>
+          <option value="16">Android 16</option>
+        </select>
+      </div>
+
+      <div class="file-box">
+        <label for="files" class="file-btn">Abrir e escolher arquivos (.jar / .apk / .smali)</label>
+        <input id="files" type="file" accept=".jar,.apk,.smali" multiple />
+        <div id="fileSummary" class="file-list">Nenhum arquivo selecionado.</div>
+      </div>
+
+      <button id="sendBtn" class="primary" onclick="runAll()">Enviar, processar e baixar ZIP</button>
+      <pre id="log">Aguardando seleção de arquivos...</pre>
+    </div>
+  </div>
+
+  <script>
+    const logEl = document.getElementById("log");
+    const filesInput = document.getElementById("files");
+    const fileSummaryEl = document.getElementById("fileSummary");
+    const repoInput = document.getElementById("repo");
+    const tokenInput = document.getElementById("token");
+
+    repoInput.value = localStorage.getItem("patcher_repo") || "";
+    repoInput.addEventListener("input", () => {
+      localStorage.setItem("patcher_repo", repoInput.value.trim());
+    });
+
+    tokenInput.value = sessionStorage.getItem("patcher_token") || "";
+    tokenInput.addEventListener("input", () => {
+      sessionStorage.setItem("patcher_token", tokenInput.value.trim());
+    });
+
+    filesInput.addEventListener("change", () => {
+      const list = Array.from(filesInput.files || []);
+      if (!list.length) {
+        fileSummaryEl.textContent = "Nenhum arquivo selecionado.";
+        return;
+      }
+      fileSummaryEl.textContent = "Selecionados: " + list.map(f => `${f.name} (${(f.size / 1048576).toFixed(2)} MB)`).join(", ");
+    });
+
+    const log = (msg) => {
+      logEl.textContent += "\n" + msg;
+      logEl.scrollTop = logEl.scrollHeight;
+    };
+
+    async function waitAndDownload(repo, token, headers, startedAt) {
+      let runId = null;
+      for (let i = 0; i < 15; i++) {
+        await new Promise(r => setTimeout(r, 3000));
+        const runsRes = await fetch(
+          `https://api.github.com/repos/${repo}/actions/workflows/patch-rom-jars.yml/runs?event=workflow_dispatch&per_page=8`,
+          { headers }
+        );
+        if (!runsRes.ok) continue;
+        const runsData = await runsRes.json();
+        const match = (runsData.workflow_runs || []).find(
+          r => new Date(r.created_at).getTime() >= startedAt - 8000
+        );
+        if (match) {
+          runId = match.id;
+          break;
+        }
+      }
+
+      if (!runId) {
+        throw new Error("Não foi possível localizar a execução do workflow.");
+      }
+
+      log(`Execução #${runId} iniciada. Aguardando processamento...`);
+
+      let run;
+      while (true) {
+        const res = await fetch(`https://api.github.com/repos/${repo}/actions/runs/${runId}`, { headers });
+        run = await res.json();
+        if (run.status === "completed") break;
+        log(`Status: ${run.status}... verificando novamente em 5s`);
+        await new Promise(r => setTimeout(r, 5000));
+      }
+
+      if (run.conclusion !== "success") {
+        throw new Error(`Workflow terminou com falha (${run.conclusion}). Verifique os logs na aba Actions.`);
+      }
+
+      log("Processamento concluído! Buscando pacote ZIP...");
+      const artRes = await fetch(`https://api.github.com/repos/${repo}/actions/runs/${runId}/artifacts`, { headers });
+      const artData = await artRes.json();
+      const artifact = (artData.artifacts || []).find(a => !a.expired);
+      if (!artifact) {
+        throw new Error("Nenhum artifact encontrado para download.");
+      }
+
+      const dlRes = await fetch(artifact.archive_download_url, {
+        headers: {
+          "Authorization": `Bearer ${token}`,
+          "Accept": "application/vnd.github+json"
+        }
+      });
+      if (!dlRes.ok) {
+        throw new Error(`Falha ao baixar o ZIP (${dlRes.status}).`);
+      }
+
+      const blob = await dlRes.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = artifact.name.endsWith(".zip") ? artifact.name : `${artifact.name}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 15000);
+      log(`Download iniciado: ${a.download}`);
+    }
+
+    async function runAll() {
+      const repo = repoInput.value.trim();
+      const token = tokenInput.value.trim();
+      const mode = document.getElementById("mode").value;
+      const androidVersion = document.getElementById("androidVersion").value;
+      const selectedFiles = Array.from(filesInput.files || []);
+      const btn = document.getElementById("sendBtn");
+
+      if (!repo.includes("/")) {
+        alert("Preencha o repositório no formato owner/repo.");
+        return;
+      }
+      if (!token) {
+        alert("Preencha o seu GitHub Token.");
+        return;
+      }
+      if (!selectedFiles.length) {
+        alert("Clique em 'Abrir e escolher arquivos' e selecione pelo menos um arquivo.");
+        return;
+      }
+
+      btn.disabled = true;
+      logEl.textContent = "Iniciando envio...";
+
+      const headers = {
+        "Authorization": `Bearer ${token}`,
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28"
+      };
+
+      const tag = `tmp-input-${Date.now()}`;
+
+      try {
+        log(`Criando release temporária (${tag})...`);
+        const relRes = await fetch(`https://api.github.com/repos/${repo}/releases`, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tag_name: tag,
+            name: tag,
+            draft: false,
+            prerelease: true
+          })
+        });
+        if (!relRes.ok) {
+          throw new Error(`Erro ao criar release temporária (${relRes.status}).`);
+        }
+        const relData = await relRes.json();
+        const uploadBase = relData.upload_url.replace("{?name,label}", "");
+
+        for (const file of selectedFiles) {
+          log(`Enviando ${file.name}...`);
+          const upRes = await fetch(`${uploadBase}?name=${encodeURIComponent(file.name)}`, {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${token}`,
+              "Accept": "application/vnd.github+json",
+              "Content-Type": "application/octet-stream"
+            },
+            body: file
+          });
+          if (!upRes.ok) {
+            throw new Error(`Erro ao enviar ${file.name} (${upRes.status}).`);
+          }
+        }
+
+        const startedAt = Date.now();
+        log("Disparando GitHub Actions...");
+        const wfRes = await fetch(
+          `https://api.github.com/repos/${repo}/actions/workflows/patch-rom-jars.yml/dispatches`,
+          {
+            method: "POST",
+            headers: { ...headers, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ref: "main",
+              inputs: {
+                patch_mode: mode,
+                android_version: androidVersion,
+                input_tag: tag,
+                java_heap: "2048m"
+              }
+            })
+          }
+        );
+        if (!wfRes.ok) {
+          throw new Error(`Erro ao disparar workflow (${wfRes.status}).`);
+        }
+
+        await waitAndDownload(repo, token, headers, startedAt);
+      } catch (err) {
+        log(`ERRO: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+  </script>
+</body>
+</html>
