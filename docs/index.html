@@ -47,6 +47,9 @@
       color: #fff;
       font-size: 0.95rem;
     }
+    input[type="file"] {
+      padding: 10px;
+    }
     button {
       width: 100%;
       padding: 13px;
@@ -78,7 +81,7 @@
 <body>
   <div class="card">
     <h1>HyperOS Smali Patcher</h1>
-    <p class="sub">Disparo via backend seguro. Cole o link direto do .zip com os JARs/APKs e clique em executar.</p>
+    <p class="sub">Escolha os arquivos no dispositivo e dispare o patch direto sem hospedar link externo.</p>
 
     <label for="patchMode">Modo (patch_mode)</label>
     <select id="patchMode">
@@ -93,17 +96,14 @@
     <label for="androidVersion">Versão do Android (android_version)</label>
     <input id="androidVersion" type="text" value="17" placeholder="17" />
 
-    <label for="inputZipUrl">URL direta do .zip (input_zip_url)</label>
-    <input id="inputZipUrl" type="url" placeholder="https://.../jars.zip" />
-
-    <label for="inputTag">Tag da Release temporária (opcional)</label>
-    <input id="inputTag" type="text" placeholder="deixe vazio se usar URL do .zip" />
-
     <label for="javaHeap">Heap JVM (java_heap)</label>
     <input id="javaHeap" type="text" value="2048m" placeholder="2048m" />
 
     <label for="branch">Branch (opcional)</label>
     <input id="branch" type="text" placeholder="main" />
+
+    <label for="filesInput">Arquivos (.jar, .apk, .zip)</label>
+    <input id="filesInput" type="file" multiple accept=".jar,.apk,.zip" />
 
     <button id="runBtn" type="button">Executar automação</button>
     <pre id="output">Aguardando execução...</pre>
@@ -118,33 +118,33 @@
     runBtn.addEventListener("click", async () => {
       const patchMode = document.getElementById("patchMode").value.trim();
       const androidVersion = document.getElementById("androidVersion").value.trim();
-      const inputZipUrl = document.getElementById("inputZipUrl").value.trim();
-      const inputTag = document.getElementById("inputTag").value.trim();
       const javaHeap = document.getElementById("javaHeap").value.trim();
       const branchVal = document.getElementById("branch").value.trim();
+      const files = document.getElementById("filesInput").files;
+
+      if (!files || files.length === 0) {
+        output.textContent = "Selecione pelo menos um arquivo antes de executar.";
+        return;
+      }
 
       runBtn.disabled = true;
-      output.textContent = "Enviando pedido ao backend...";
+      output.textContent = "Enviando arquivos ao backend e disparando o workflow...";
 
-      const body = {
-        inputs: {
-          patch_mode: patchMode || "dsv16",
-          android_version: androidVersion || "17",
-          input_zip_url: inputZipUrl,
-          input_tag: inputTag,
-          java_heap: javaHeap || "2048m"
-        }
-      };
-
+      const formData = new FormData();
+      formData.append("patch_mode", patchMode || "dsv16");
+      formData.append("android_version", androidVersion || "17");
+      formData.append("java_heap", javaHeap || "2048m");
       if (branchVal) {
-        body.ref = branchVal;
+        formData.append("ref", branchVal);
+      }
+      for (const file of files) {
+        formData.append("files", file, file.name);
       }
 
       try {
-        const res = await fetch(`${BACKEND_URL}/dispatch`, {
+        const res = await fetch(`${BACKEND_URL}/dispatch-upload`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body)
+          body: formData
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
