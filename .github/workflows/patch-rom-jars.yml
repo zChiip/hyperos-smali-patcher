@@ -55,12 +55,15 @@ jobs:
           ANDROID_VERSION: ${{ inputs.android_version }}
           JAVA_HEAP: ${{ inputs.java_heap }}
           INPUT_DIR: input_files
+          OUTPUT_DIR: output_release
         run: |
+          mkdir -p "$OUTPUT_DIR"
           python3 scripts/dsv_patcher.py \
             --mode "$PATCH_MODE" \
-            --android "$ANDROID_VERSION" \
+            --android-version "$ANDROID_VERSION" \
             --input-dir "$INPUT_DIR" \
-            --heap "$JAVA_HEAP"
+            --output-dir "$OUTPUT_DIR" \
+            --java-heap "$JAVA_HEAP"
 
       - name: Empacotar resultado em ZIP (se ainda não existir .zip)
         run: |
@@ -69,8 +72,8 @@ jobs:
             mv *.zip output_release/
           elif ls input_files/out/*.zip 1>/dev/null 2>&1; then
             mv input_files/out/*.zip output_release/
-          else
-            zip -r "output_release/patched_${{ inputs.patch_mode }}_${{ inputs.input_tag }}.zip" input_files
+          elif ! ls output_release/*.zip 1>/dev/null 2>&1; then
+            zip -j "output_release/patched_${{ inputs.patch_mode }}_${{ inputs.input_tag }}.zip" output_release/*
           fi
 
       - name: Publicar ZIP na Release para download direto
