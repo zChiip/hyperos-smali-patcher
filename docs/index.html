@@ -94,16 +94,16 @@
 <body>
   <div class="card">
     <h1>HyperOS Smali Patcher</h1>
-    <p class="sub">Escolha os arquivos no dispositivo e dispare o patch direto sem hospedar link externo.</p>
+    <p class="sub">Escolha o patch, selecione os arquivos no dispositivo e inicie o processo direto.</p>
 
-    <label for="patchMode">Modo (patch_mode)</label>
+    <label for="patchMode">Modo do patch</label>
     <select id="patchMode">
-      <option value="dsv16" selected>dsv16</option>
-      <option value="sysfix">sysfix</option>
-      <option value="fpsprops">fpsprops</option>
-      <option value="devicelevel">devicelevel</option>
-      <option value="oneplus_clock">oneplus_clock</option>
-      <option value="fix_notif_delay">fix_notif_delay</option>
+      <option value="dsv16" selected>Disable Signature Verification (Android 16 / 17)</option>
+      <option value="sysfix">Fix Internal Error (Android System)</option>
+      <option value="fpsprops">Unlock FPS &amp; Graphics (Games Props)</option>
+      <option value="devicelevel">Unlock Device Level (High / Extreme)</option>
+      <option value="oneplus_clock">Add OnePlus Clock (SystemUI)</option>
+      <option value="fix_notif_delay">Fix Notification Delay (Push / Background)</option>
     </select>
 
     <div id="reqHint" class="hint-box"></div>
@@ -127,37 +127,50 @@
   <script>
     const BACKEND_URL = "https://hyperos-smali-patcher-1.onrender.com";
 
-    // Ajuste aqui os arquivos exatos esperados por cada modo (nomes em minúsculo)
     const MODE_REQUIREMENTS = {
       dsv16: {
-        files: ["services.jar"],
+        label: "Disable Signature Verification (Android 16 / 17)",
+        files: ["framework.jar", "services.jar", "miui-services.jar"],
+        aliases: {},
         allowZip: true,
-        note: "Modo 1 (dsv16): envie services.jar (ou .zip contendo os arquivos)."
+        note: "Envie os 3 arquivos: framework.jar, services.jar e miui-services.jar."
       },
       sysfix: {
+        label: "Fix Internal Error (Android System)",
         files: ["services.jar"],
+        aliases: {},
         allowZip: true,
-        note: "Modo 2 (sysfix): usa apenas services.jar."
+        note: "Envie 1 arquivo: services.jar."
       },
       fpsprops: {
-        files: ["services.jar"],
+        label: "Unlock FPS & Graphics (Games Props)",
+        files: ["framework.jar"],
+        aliases: {},
         allowZip: true,
-        note: "Modo 3 (fpsprops): envie services.jar (ou .zip)."
+        note: "Envie 1 arquivo: framework.jar."
       },
       devicelevel: {
-        files: ["services.jar"],
+        label: "Unlock Device Level (High / Extreme)",
+        files: ["MiuiBooster.jar"],
+        aliases: {},
         allowZip: true,
-        note: "Modo 4 (devicelevel): envie services.jar (ou .zip)."
+        note: "Envie 1 arquivo: MiuiBooster.jar."
       },
       oneplus_clock: {
-        files: ["systemui.apk", "clock.apk"],
+        label: "Add OnePlus Clock (SystemUI)",
+        files: ["MiuiSystemUI.apk"],
+        aliases: {},
         allowZip: true,
-        note: "Modo 5 (oneplus_clock): envie os APKs necessários ou um .zip."
+        note: "Envie 1 arquivo: MiuiSystemUI.apk."
       },
       fix_notif_delay: {
-        files: ["miui-services.jar", "powerkeeper.apk"],
+        label: "Fix Notification Delay (Push / Background)",
+        files: ["PowerKeeper.apk", "miui-services.jar", "MiuiSystemUI.apk"],
+        aliases: {
+          "powerkeeper.apk": "PowerKeeper.apk"
+        },
         allowZip: true,
-        note: "Modo 6 (fix_notif_delay): envie miui-services.jar e/ou powerkeeper.apk (ou .zip)."
+        note: "Envie os arquivos: PowerKeeper.apk, miui-services.jar e MiuiSystemUI.apk."
       }
     };
 
@@ -169,16 +182,72 @@
 
     function getModeConfig(mode) {
       return MODE_REQUIREMENTS[mode] || {
+        label: mode,
         files: [],
+        aliases: {},
         allowZip: true,
         note: "Selecione os arquivos compatíveis com o modo escolhido."
       };
     }
 
+    function normalizeFileName(rawName, cfg) {
+      const lower = rawName.toLowerCase();
+      if (cfg.aliases && cfg.aliases[lower]) {
+        return cfg.aliases[lower];
+      }
+      const match = cfg.files.find((f) => f.toLowerCase() === lower);
+      return match || rawName;
+    }
+
     function renderModeHint() {
       const cfg = getModeConfig(patchModeEl.value);
-      const reqList = cfg.files.length ? cfg.files.join(", ") : "conforme o modo escolhido";
-      reqHintEl.innerHTML = `<strong>Arquivos necessários:</strong> ${reqList}<br>${cfg.note}`;
+      const reqList = cfg.files.join(", ");
+      reqHintEl.innerHTML = `<strong>Arquivos necessários (${cfg.files.length}):</strong> ${reqList}<br>${cfg.note}`;
+    }
+
+    function triggerBrowserDownload(url) {
+      const a = document.createElement("a");
+      a.href = url;
+      a.setAttribute("download", "");
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+
+    async function waitAndDownload(tag, ref) {
+      const intervalMs = 5000;
+      const maxAttempts = 120;
+
+      for (let i = 1; i <= maxAttempts; i++) {
+        output.textContent =
+          `Workflow em andamento... (verificação ${i})\n` +
+          `Tag: ${tag}\n` +
+          `O download iniciará automaticamente assim que concluir.`;
+
+        await new Promise((r) => setTimeout(r, intervalMs));
+
+        const query = new URLSearchParams({ tag, ref: ref || "main" });
+        const resp = await fetch(`${BACKEND_URL}/status?${query.toString()}`);
+        if (!resp.ok) continue;
+
+        const st = await resp.json();
+        if (st.status === "completed") {
+          if (st.conclusion === "success" && st.download_url) {
+            output.textContent =
+              `Concluído com sucesso! Iniciando download automático...\n` +
+              `Arquivo: ${st.download_url}`;
+            triggerBrowserDownload(st.download_url);
+            return;
+          }
+          output.textContent =
+            `Workflow finalizou com status "${st.conclusion || st.status}".\n` +
+            `Link da execução: ${st.run_url || "indisponível"}`;
+          return;
+        }
+      }
+
+      output.textContent = "Tempo limite de espera atingido. Verifique novamente mais tarde.";
     }
 
     patchModeEl.addEventListener("change", renderModeHint);
@@ -187,32 +256,45 @@
     runBtn.addEventListener("click", async () => {
       const patchMode = patchModeEl.value.trim();
       const cfg = getModeConfig(patchMode);
+      const modeTitle = cfg.label;
       const androidVersion = document.getElementById("androidVersion").value.trim();
       const javaHeap = document.getElementById("javaHeap").value.trim();
-      const branchVal = document.getElementById("branch").value.trim();
+      const branchVal = document.getElementById("branch").value.trim() || "main";
       const files = Array.from(filesInputEl.files || []);
 
       if (files.length === 0) {
-        const reqText = cfg.files.length
-          ? `Arquivos necessários para o modo "${patchMode}": ${cfg.files.join(", ")}`
-          : "Nenhum arquivo necessário listado para este modo.";
-        output.textContent = `Nenhum arquivo selecionado!\n${reqText}`;
+        output.textContent =
+          `Nenhum arquivo selecionado para "${modeTitle}"!\n` +
+          `Arquivos necessários (${cfg.files.length}): ${cfg.files.join(", ")}`;
         return;
       }
 
-      if (cfg.files.length > 0) {
-        const invalidFiles = files.filter((f) => {
-          const name = f.name.toLowerCase();
-          if (cfg.allowZip && name.endsWith(".zip")) return false;
-          return !cfg.files.includes(name);
-        });
+      const allowedLower = cfg.files.map((f) => f.toLowerCase());
+      const hasZip = cfg.allowZip && files.some((f) => f.name.toLowerCase().endsWith(".zip"));
 
-        if (invalidFiles.length > 0) {
-          const invalidNames = invalidFiles.map((f) => f.name).join(", ");
+      const invalidFiles = files.filter((f) => {
+        const lower = f.name.toLowerCase();
+        if (cfg.allowZip && lower.endsWith(".zip")) return false;
+        const resolved = normalizeFileName(f.name, cfg).toLowerCase();
+        return !allowedLower.includes(resolved);
+      });
+
+      if (invalidFiles.length > 0) {
+        output.textContent =
+          `Arquivo incompatível com "${modeTitle}"!\n` +
+          `Enviado(s): ${invalidFiles.map((f) => f.name).join(", ")}\n` +
+          `Esperado(s): ${cfg.files.join(", ")}`;
+        return;
+      }
+
+      if (!hasZip) {
+        const sentResolvedLower = files.map((f) => normalizeFileName(f.name, cfg).toLowerCase());
+        const missing = cfg.files.filter((req) => !sentResolvedLower.includes(req.toLowerCase()));
+        if (missing.length > 0) {
           output.textContent =
-            `Arquivo incompatível com o modo "${patchMode}"!\n` +
-            `Arquivo(s) enviado(s): ${invalidNames}\n` +
-            `Arquivo(s) esperado(s) para "${patchMode}": ${cfg.files.join(", ")}`;
+            `Faltam arquivo(s) para "${modeTitle}"!\n` +
+            `Faltando: ${missing.join(", ")}\n` +
+            `Necessários: ${cfg.files.join(", ")}`;
           return;
         }
       }
@@ -224,11 +306,10 @@
       formData.append("patch_mode", patchMode || "dsv16");
       formData.append("android_version", androidVersion || "17");
       formData.append("java_heap", javaHeap || "2048m");
-      if (branchVal) {
-        formData.append("ref", branchVal);
-      }
+      formData.append("ref", branchVal);
       for (const file of files) {
-        formData.append("files", file, file.name);
+        const cleanName = normalizeFileName(file.name, cfg);
+        formData.append("files", file, cleanName);
       }
 
       try {
@@ -239,11 +320,10 @@
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           output.textContent = `Erro (${res.status}):\n${JSON.stringify(data, null, 2)}`;
-        } else {
-          output.textContent =
-            `Sucesso:\n${JSON.stringify(data, null, 2)}\n\n` +
-            `Baixe o resultado final na aba Actions do GitHub em Artifacts quando o workflow terminar.`;
+          return;
         }
+
+        await waitAndDownload(data.tag, branchVal);
       } catch (err) {
         output.textContent = "Falha de rede ao falar com o backend: " + err.message;
       } finally {
