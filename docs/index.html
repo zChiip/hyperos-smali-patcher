@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="pt-PT">
+<html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -29,6 +29,7 @@
       margin: 0 0 18px;
       color: #9ca3af;
       font-size: 0.9rem;
+      line-height: 1.4;
     }
     label {
       display: block;
@@ -36,7 +37,7 @@
       font-size: 0.85rem;
       color: #d1d5db;
     }
-    input, textarea {
+    input, select {
       width: 100%;
       padding: 12px;
       margin-bottom: 14px;
@@ -45,10 +46,6 @@
       background: #121212;
       color: #fff;
       font-size: 0.95rem;
-    }
-    textarea {
-      min-height: 90px;
-      font-family: monospace;
     }
     button {
       width: 100%;
@@ -81,16 +78,35 @@
 <body>
   <div class="card">
     <h1>HyperOS Smali Patcher</h1>
-    <p class="sub">Disparo automatizado via backend seguro (sem token ou repositório no navegador).</p>
+    <p class="sub">Disparo via backend seguro. Cole o link direto do .zip com os JARs/APKs e clique em executar.</p>
+
+    <label for="patchMode">Modo (patch_mode)</label>
+    <select id="patchMode">
+      <option value="dsv16" selected>dsv16</option>
+      <option value="sysfix">sysfix</option>
+      <option value="fpsprops">fpsprops</option>
+      <option value="devicelevel">devicelevel</option>
+      <option value="oneplus_clock">oneplus_clock</option>
+      <option value="fix_notif_delay">fix_notif_delay</option>
+    </select>
+
+    <label for="androidVersion">Versão do Android (android_version)</label>
+    <input id="androidVersion" type="text" value="17" placeholder="17" />
+
+    <label for="inputZipUrl">URL direta do .zip (input_zip_url)</label>
+    <input id="inputZipUrl" type="url" placeholder="https://.../jars.zip" />
+
+    <label for="inputTag">Tag da Release temporária (opcional)</label>
+    <input id="inputTag" type="text" placeholder="deixe vazio se usar URL do .zip" />
+
+    <label for="javaHeap">Heap JVM (java_heap)</label>
+    <input id="javaHeap" type="text" value="2048m" placeholder="2048m" />
 
     <label for="branch">Branch (opcional)</label>
     <input id="branch" type="text" placeholder="main" />
 
-    <label for="inputsJson">Parâmetros / Inputs (JSON opcional)</label>
-    <textarea id="inputsJson" placeholder='{"target": "services.jar"}'></textarea>
-
     <button id="runBtn" type="button">Executar automação</button>
-    <pre id="output">A aguardar execução...</pre>
+    <pre id="output">Aguardando execução...</pre>
   </div>
 
   <script>
@@ -100,25 +116,26 @@
     const output = document.getElementById("output");
 
     runBtn.addEventListener("click", async () => {
-      runBtn.disabled = true;
-      output.textContent = "A enviar pedido ao servidor (o plano gratuito pode demorar alguns segundos a acordar)...";
-
-      let parsedInputs = {};
-      const rawInputs = document.getElementById("inputsJson").value.trim();
-      if (rawInputs) {
-        try {
-          parsedInputs = JSON.parse(rawInputs);
-        } catch (err) {
-          output.textContent = "JSON inválido em Inputs: " + err.message;
-          runBtn.disabled = false;
-          return;
-        }
-      }
-
+      const patchMode = document.getElementById("patchMode").value.trim();
+      const androidVersion = document.getElementById("androidVersion").value.trim();
+      const inputZipUrl = document.getElementById("inputZipUrl").value.trim();
+      const inputTag = document.getElementById("inputTag").value.trim();
+      const javaHeap = document.getElementById("javaHeap").value.trim();
       const branchVal = document.getElementById("branch").value.trim();
+
+      runBtn.disabled = true;
+      output.textContent = "Enviando pedido ao backend...";
+
       const body = {
-        inputs: parsedInputs
+        inputs: {
+          patch_mode: patchMode || "dsv16",
+          android_version: androidVersion || "17",
+          input_zip_url: inputZipUrl,
+          input_tag: inputTag,
+          java_heap: javaHeap || "2048m"
+        }
       };
+
       if (branchVal) {
         body.ref = branchVal;
       }
@@ -131,12 +148,12 @@
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          output.textContent = `Erro (${res.status}): ${JSON.stringify(data, null, 2)}`;
+          output.textContent = `Erro (${res.status}):\n${JSON.stringify(data, null, 2)}`;
         } else {
           output.textContent = `Sucesso:\n${JSON.stringify(data, null, 2)}`;
         }
       } catch (err) {
-        output.textContent = "Falha de rede ao contactar o backend: " + err.message;
+        output.textContent = "Falha de rede ao falar com o backend: " + err.message;
       } finally {
         runBtn.disabled = false;
       }
