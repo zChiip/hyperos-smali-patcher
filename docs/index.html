@@ -78,16 +78,55 @@
       opacity: 0.6;
       cursor: not-allowed;
     }
-    pre {
+    .monitor-box {
       margin-top: 16px;
       padding: 12px;
       border-radius: 10px;
       background: #121212;
       border: 1px solid #2e2e2e;
-      white-space: pre-wrap;
-      word-break: break-word;
       font-size: 0.85rem;
       color: #e5e7eb;
+    }
+    .log-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 0;
+      border-bottom: 1px solid #22252a;
+    }
+    .log-line:last-child {
+      border-bottom: 0;
+    }
+    .log-text {
+      line-height: 1.35;
+      word-break: break-word;
+    }
+    .badge {
+      flex-shrink: 0;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+    }
+    .badge-ok {
+      background: rgba(34, 197, 94, 0.16);
+      color: #4ade80;
+      border: 1px solid rgba(34, 197, 94, 0.45);
+    }
+    .badge-err {
+      background: rgba(239, 68, 68, 0.16);
+      color: #f87171;
+      border: 1px solid rgba(239, 68, 68, 0.45);
+    }
+    .badge-run {
+      background: rgba(59, 130, 246, 0.16);
+      color: #60a5fa;
+      border: 1px solid rgba(59, 130, 246, 0.45);
+    }
+    .muted {
+      color: #9ca3af;
     }
   </style>
 </head>
@@ -121,7 +160,10 @@
     <input id="filesInput" type="file" multiple accept=".jar,.apk,.zip" />
 
     <button id="runBtn" type="button">Executar automação</button>
-    <pre id="output">Aguardando execução...</pre>
+
+    <div id="monitor" class="monitor-box">
+      <span class="muted">Aguardando execução...</span>
+    </div>
   </div>
 
   <script>
@@ -178,7 +220,28 @@
     const reqHintEl = document.getElementById("reqHint");
     const filesInputEl = document.getElementById("filesInput");
     const runBtn = document.getElementById("runBtn");
-    const output = document.getElementById("output");
+    const monitorEl = document.getElementById("monitor");
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function renderLines(lines) {
+      monitorEl.innerHTML = lines.map((item) => {
+        const textHtml = `<span class="log-text">${item.htmlText}</span>`;
+        if (!item.badge) {
+          return `<div class="log-line">${textHtml}</div>`;
+        }
+        let cls = "badge-run";
+        if (item.badge === "OK") cls = "badge-ok";
+        else if (item.badge === "SKIP" || item.badge === "ERRO") cls = "badge-err";
+        return `<div class="log-line">${textHtml}<span class="badge ${cls}">${escapeHtml(item.badge)}</span></div>`;
+      }).join("");
+    }
 
     function getModeConfig(mode) {
       return MODE_REQUIREMENTS[mode] || {
@@ -215,16 +278,11 @@
       a.remove();
     }
 
-    async function waitAndDownload(tag, ref) {
-      const intervalMs = 5000;
-      const maxAttempts = 120;
+    async function waitAndDownload(tag, ref, baseLines) {
+      const intervalMs = 4000;
+      const maxAttempts = 150;
 
       for (let i = 1; i <= maxAttempts; i++) {
-        output.textContent =
-          `Workflow em andamento... (verificação ${i})\n` +
-          `Tag: ${tag}\n` +
-          `O download iniciará automaticamente assim que concluir.`;
-
         await new Promise((r) => setTimeout(r, intervalMs));
 
         const query = new URLSearchParams({ tag, ref: ref || "main" });
@@ -232,22 +290,48 @@
         if (!resp.ok) continue;
 
         const st = await resp.json();
+        const dynamicLines = [...baseLines];
+
+        if (Array.isArray(st.steps) && st.steps.length > 0) {
+          for (const step of st.steps) {
+            dynamicLines.push({
+              htmlText: escapeHtml(step.name),
+              badge: step.badge || "RUNNING"
+            });
+          }
+        } else {
+          dynamicLines.push({
+            htmlText: `Aguardando etapas do workflow (verificação ${i})...`,
+            badge: "RUNNING"
+          });
+        }
+
         if (st.status === "completed") {
           if (st.conclusion === "success" && st.download_url) {
-            output.textContent =
-              `Concluído com sucesso! Iniciando download automático...\n` +
-              `Arquivo: ${st.download_url}`;
+            dynamicLines.push({
+              htmlText: `<strong>Patches adicionados e processo finalizado com sucesso — iniciando download...</strong>`,
+              badge: "OK"
+            });
+            renderLines(dynamicLines);
             triggerBrowserDownload(st.download_url);
             return;
           }
-          output.textContent =
-            `Workflow finalizou com status "${st.conclusion || st.status}".\n` +
-            `Link da execução: ${st.run_url || "indisponível"}`;
+
+          dynamicLines.push({
+            htmlText: `Processo finalizado com status: <strong>${escapeHtml(st.conclusion || st.status)}</strong>`,
+            badge: "ERRO"
+          });
+          renderLines(dynamicLines);
           return;
         }
+
+        renderLines(dynamicLines);
       }
 
-      output.textContent = "Tempo limite de espera atingido. Verifique novamente mais tarde.";
+      renderLines([
+        ...baseLines,
+        { htmlText: "<strong>Tempo limite de espera atingido.</strong>", badge: "ERRO" }
+      ]);
     }
 
     patchModeEl.addEventListener("change", renderModeHint);
@@ -263,44 +347,52 @@
       const files = Array.from(filesInputEl.files || []);
 
       if (files.length === 0) {
-        output.textContent =
-          `Nenhum arquivo selecionado para "${modeTitle}"!\n` +
-          `Arquivos necessários (${cfg.files.length}): ${cfg.files.join(", ")}`;
+        renderLines([
+          { htmlText: `<strong>Nenhum arquivo selecionado para "${escapeHtml(modeTitle)}".</strong>`, badge: "ERRO" },
+          { htmlText: `Arquivos necessários (${cfg.files.length}): ${escapeHtml(cfg.files.join(", "))}`, badge: null }
+        ]);
         return;
       }
 
       const allowedLower = cfg.files.map((f) => f.toLowerCase());
-      const hasZip = cfg.allowZip && files.some((f) => f.name.toLowerCase().endsWith(".zip"));
-
       const invalidFiles = files.filter((f) => {
-        const lower = f.name.toLowerCase();
-        if (cfg.allowZip && lower.endsWith(".zip")) return false;
         const resolved = normalizeFileName(f.name, cfg).toLowerCase();
         return !allowedLower.includes(resolved);
       });
 
       if (invalidFiles.length > 0) {
-        output.textContent =
-          `Arquivo incompatível com "${modeTitle}"!\n` +
-          `Enviado(s): ${invalidFiles.map((f) => f.name).join(", ")}\n` +
-          `Esperado(s): ${cfg.files.join(", ")}`;
+        renderLines([
+          { htmlText: `<strong>Arquivo incompatível com "${escapeHtml(modeTitle)}".</strong>`, badge: "ERRO" },
+          { htmlText: `Enviado(s): ${escapeHtml(invalidFiles.map((f) => f.name).join(", "))}`, badge: null },
+          { htmlText: `Esperado(s): ${escapeHtml(cfg.files.join(", "))}`, badge: null }
+        ]);
         return;
       }
 
-      if (!hasZip) {
-        const sentResolvedLower = files.map((f) => normalizeFileName(f.name, cfg).toLowerCase());
-        const missing = cfg.files.filter((req) => !sentResolvedLower.includes(req.toLowerCase()));
-        if (missing.length > 0) {
-          output.textContent =
-            `Faltam arquivo(s) para "${modeTitle}"!\n` +
-            `Faltando: ${missing.join(", ")}\n` +
-            `Necessários: ${cfg.files.join(", ")}`;
-          return;
-        }
+      const sentResolvedLower = files.map((f) => normalizeFileName(f.name, cfg).toLowerCase());
+      const missing = cfg.files.filter((req) => !sentResolvedLower.includes(req.toLowerCase()));
+      if (missing.length > 0) {
+        renderLines([
+          { htmlText: `<strong>Faltam arquivo(s) para "${escapeHtml(modeTitle)}".</strong>`, badge: "ERRO" },
+          { htmlText: `Faltando: ${escapeHtml(missing.join(", "))}`, badge: null },
+          { htmlText: `Necessários: ${escapeHtml(cfg.files.join(", "))}`, badge: null }
+        ]);
+        return;
       }
 
       runBtn.disabled = true;
-      output.textContent = "Enviando arquivos ao backend e disparando o workflow...";
+      const sentNamesText = files.map((f) => normalizeFileName(f.name, cfg)).join(", ");
+      const progressLines = [
+        {
+          htmlText: `Reconheceu ${files.length} arquivo(s): <strong>${escapeHtml(sentNamesText)}</strong>`,
+          badge: "OK"
+        },
+        {
+          htmlText: "Enviando arquivos e disparando automação...",
+          badge: "RUNNING"
+        }
+      ];
+      renderLines(progressLines);
 
       const formData = new FormData();
       formData.append("patch_mode", patchMode || "dsv16");
@@ -319,13 +411,24 @@
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          output.textContent = `Erro (${res.status}):\n${JSON.stringify(data, null, 2)}`;
+          renderLines([
+            progressLines[0],
+            { htmlText: `Falha no envio (${res.status}): ${escapeHtml(JSON.stringify(data))}`, badge: "ERRO" }
+          ]);
           return;
         }
 
-        await waitAndDownload(data.tag, branchVal);
+        const readyLines = [
+          progressLines[0],
+          { htmlText: `Workflow disparado (tag: <strong>${escapeHtml(data.tag)}</strong>)`, badge: "OK" }
+        ];
+        renderLines(readyLines);
+        await waitAndDownload(data.tag, branchVal, readyLines);
       } catch (err) {
-        output.textContent = "Falha de rede ao falar com o backend: " + err.message;
+        renderLines([
+          progressLines[0],
+          { htmlText: `Falha de rede: ${escapeHtml(err.message)}`, badge: "ERRO" }
+        ]);
       } finally {
         runBtn.disabled = false;
       }
