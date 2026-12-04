@@ -1,4 +1,5 @@
 import os
+import re
 import time
 from typing import List
 
@@ -20,6 +21,38 @@ GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 OWNER = "zChiip"
 REPO = "hyperos-smali-patcher"
 WORKFLOW_FILE = "patch-rom-jars.yml"
+
+
+def _parse_job_patch_lines(raw_log_text: str):
+    parsed = []
+    seen = set()
+    for line in raw_log_text.splitlines():
+        clean = re.sub(r"^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s+", "", line).strip()
+        if not clean:
+            continue
+        badge = None
+        label = None
+        if "[PATCH]" in clean:
+            badge = "OK"
+            label = clean.split("[PATCH]", 1)[1].strip()
+        elif "[SKIP]" in clean:
+            badge = "SKIP"
+            label = "Patch pulado: " + clean.split("[SKIP]", 1)[1].strip()
+        elif "[ERRO]" in clean or "[ERROR]" in clean:
+            badge = "ERRO"
+            label = clean.split("[ERRO]", 1)[-1].split("[ERROR]", 1)[-1].strip()
+
+        if badge and label:
+            key = f"{badge}:{label}"
+            if key not in seen:
+                seen.add(key)
+                parsed.append({
+                    "name": label,
+                    "status": "completed",
+                    "conclusion": "success" if badge == "OK" else badge.lower(),
+                    "badge": badge,
+                })
+    return parsed
 
 
 @app.get("/")
@@ -124,7 +157,7 @@ async def get_workflow_status(tag: str, ref: str = "main"):
         "X-GitHub-Api-Version": "2022-11-28",
     }
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    async with httpx.AsyncClient(timeout=45.0, follow_redirects=True) as client:
         runs_resp = await client.get(
             f"https://api.github.com/repos/{OWNER}/{REPO}/actions/workflows/{WORKFLOW_FILE}/runs",
             headers=headers,
@@ -147,11 +180,54 @@ async def get_workflow_status(tag: str, ref: str = "main"):
             target_run = runs[0]
 
         if not target_run:
-            return {"status": "queued", "conclusion": None, "download_url": None}
+            return {
+                "status": "queued",
+                "conclusion": None,
+                "download_url": None,
+                "steps": [],
+            }
 
         status = target_run.get("status")
         conclusion = target_run.get("conclusion")
         download_url = None
+        steps_summary = []
+        patch_lines = []
+
+        jobs_url = target_run.get("jobs_url")
+        if jobs_url:
+            jobs_resp = await client.get(jobs_url, headers=headers)
+            if jobs_resp.status_code == 200:
+                jobs_data = jobs_resp.json().get("jobs", [])
+                for job in jobs_data:
+                    for st in job.get("steps", []):
+                        st_status = st.get("status")
+                        st_conclusion = st.get("conclusion")
+                        if st_status == "queued":
+                            continue
+                        if st_status == "in_progress":
+                            badge = "RUNNING"
+                        elif st_conclusion == "success":
+                            badge = "OK"
+                        elif st_conclusion == "skipped":
+                            badge = "SKIP"
+                        else:
+                            badge = "ERRO"
+                        steps_summary.append({
+                            "name": st.get("name", "Etapa"),
+                            "status": st_status,
+                            "conclusion": st_conclusion,
+                            "badge": badge,
+                        })
+
+                if status == "completed" and jobs_data:
+                    job_id = jobs_data[0].get("id")
+                    if job_id:
+                        logs_resp = await client.get(
+                            f"https://api.github.com/repos/{OWNER}/{REPO}/actions/jobs/{job_id}/logs",
+                            headers=headers,
+                        )
+                        if logs_resp.status_code == 200:
+                            patch_lines = _parse_job_patch_lines(logs_resp.text)
 
         if status == "completed" and conclusion == "success":
             out_tag = f"out-{tag}"
@@ -166,9 +242,12 @@ async def get_workflow_status(tag: str, ref: str = "main"):
                         download_url = asset.get("browser_download_url")
                         break
 
+        merged_items = steps_summary + patch_lines
+
         return {
             "status": status,
             "conclusion": conclusion,
             "run_url": target_run.get("html_url"),
             "download_url": download_url,
+            "steps": merged_items,
         }
