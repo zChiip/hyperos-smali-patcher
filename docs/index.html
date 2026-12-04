@@ -50,6 +50,19 @@
     input[type="file"] {
       padding: 10px;
     }
+    .hint-box {
+      margin-bottom: 14px;
+      padding: 12px;
+      border-radius: 10px;
+      background: #121212;
+      border: 1px solid #2e2e2e;
+      font-size: 0.85rem;
+      color: #cbd5e1;
+      line-height: 1.45;
+    }
+    .hint-box strong {
+      color: #93c5fd;
+    }
     button {
       width: 100%;
       padding: 13px;
@@ -93,6 +106,8 @@
       <option value="fix_notif_delay">fix_notif_delay</option>
     </select>
 
+    <div id="reqHint" class="hint-box"></div>
+
     <label for="androidVersion">Versão do Android (android_version)</label>
     <input id="androidVersion" type="text" value="17" placeholder="17" />
 
@@ -112,19 +127,94 @@
   <script>
     const BACKEND_URL = "https://hyperos-smali-patcher-1.onrender.com";
 
+    // Ajuste aqui os arquivos exatos esperados por cada modo (nomes em minúsculo)
+    const MODE_REQUIREMENTS = {
+      dsv16: {
+        files: ["services.jar"],
+        allowZip: true,
+        note: "Modo 1 (dsv16): envie services.jar (ou .zip contendo os arquivos)."
+      },
+      sysfix: {
+        files: ["services.jar"],
+        allowZip: true,
+        note: "Modo 2 (sysfix): usa apenas services.jar."
+      },
+      fpsprops: {
+        files: ["services.jar"],
+        allowZip: true,
+        note: "Modo 3 (fpsprops): envie services.jar (ou .zip)."
+      },
+      devicelevel: {
+        files: ["services.jar"],
+        allowZip: true,
+        note: "Modo 4 (devicelevel): envie services.jar (ou .zip)."
+      },
+      oneplus_clock: {
+        files: ["systemui.apk", "clock.apk"],
+        allowZip: true,
+        note: "Modo 5 (oneplus_clock): envie os APKs necessários ou um .zip."
+      },
+      fix_notif_delay: {
+        files: ["miui-services.jar", "powerkeeper.apk"],
+        allowZip: true,
+        note: "Modo 6 (fix_notif_delay): envie miui-services.jar e/ou powerkeeper.apk (ou .zip)."
+      }
+    };
+
+    const patchModeEl = document.getElementById("patchMode");
+    const reqHintEl = document.getElementById("reqHint");
+    const filesInputEl = document.getElementById("filesInput");
     const runBtn = document.getElementById("runBtn");
     const output = document.getElementById("output");
 
+    function getModeConfig(mode) {
+      return MODE_REQUIREMENTS[mode] || {
+        files: [],
+        allowZip: true,
+        note: "Selecione os arquivos compatíveis com o modo escolhido."
+      };
+    }
+
+    function renderModeHint() {
+      const cfg = getModeConfig(patchModeEl.value);
+      const reqList = cfg.files.length ? cfg.files.join(", ") : "conforme o modo escolhido";
+      reqHintEl.innerHTML = `<strong>Arquivos necessários:</strong> ${reqList}<br>${cfg.note}`;
+    }
+
+    patchModeEl.addEventListener("change", renderModeHint);
+    renderModeHint();
+
     runBtn.addEventListener("click", async () => {
-      const patchMode = document.getElementById("patchMode").value.trim();
+      const patchMode = patchModeEl.value.trim();
+      const cfg = getModeConfig(patchMode);
       const androidVersion = document.getElementById("androidVersion").value.trim();
       const javaHeap = document.getElementById("javaHeap").value.trim();
       const branchVal = document.getElementById("branch").value.trim();
-      const files = document.getElementById("filesInput").files;
+      const files = Array.from(filesInputEl.files || []);
 
-      if (!files || files.length === 0) {
-        output.textContent = "Selecione pelo menos um arquivo antes de executar.";
+      if (files.length === 0) {
+        const reqText = cfg.files.length
+          ? `Arquivos necessários para o modo "${patchMode}": ${cfg.files.join(", ")}`
+          : "Nenhum arquivo necessário listado para este modo.";
+        output.textContent = `Nenhum arquivo selecionado!\n${reqText}`;
         return;
+      }
+
+      if (cfg.files.length > 0) {
+        const invalidFiles = files.filter((f) => {
+          const name = f.name.toLowerCase();
+          if (cfg.allowZip && name.endsWith(".zip")) return false;
+          return !cfg.files.includes(name);
+        });
+
+        if (invalidFiles.length > 0) {
+          const invalidNames = invalidFiles.map((f) => f.name).join(", ");
+          output.textContent =
+            `Arquivo incompatível com o modo "${patchMode}"!\n` +
+            `Arquivo(s) enviado(s): ${invalidNames}\n` +
+            `Arquivo(s) esperado(s) para "${patchMode}": ${cfg.files.join(", ")}`;
+          return;
+        }
       }
 
       runBtn.disabled = true;
@@ -150,7 +240,9 @@
         if (!res.ok) {
           output.textContent = `Erro (${res.status}):\n${JSON.stringify(data, null, 2)}`;
         } else {
-          output.textContent = `Sucesso:\n${JSON.stringify(data, null, 2)}`;
+          output.textContent =
+            `Sucesso:\n${JSON.stringify(data, null, 2)}\n\n` +
+            `Baixe o resultado final na aba Actions do GitHub em Artifacts quando o workflow terminar.`;
         }
       } catch (err) {
         output.textContent = "Falha de rede ao falar com o backend: " + err.message;
