@@ -185,6 +185,47 @@ class FrameworkUnpacker:
                     break
         return copied_any
 
+    def validate_strict_inputs(self) -> bool:
+        allowed_names = set(self.target_jars)
+        if "PowerKeeper.apk" in allowed_names:
+            allowed_names.add("powerkeeper.apk")
+
+        ignored_extra = {"out"}
+        present_files = [
+            p for p in self.input_dir.iterdir()
+            if p.is_file() and p.name not in ignored_extra
+        ]
+
+        wrong_files = [
+            p.name for p in present_files
+            if p.name not in allowed_names
+        ]
+        if wrong_files:
+            print(
+                f"[ERRO] Arquivo(s) incompativel(is) com o modo '{self.mode}': "
+                f"{', '.join(sorted(wrong_files))}"
+            )
+            print(f"[ERRO] Arquivos esperados para '{self.mode}': {', '.join(self.target_jars)}")
+            return False
+
+        missing_files = []
+        for req in self.target_jars:
+            found = (self.current_dir / req).exists()
+            if not found and req == "PowerKeeper.apk":
+                found = (self.current_dir / "powerkeeper.apk").exists()
+            if not found:
+                missing_files.append(req)
+
+        if missing_files:
+            print(
+                f"[ERRO] Faltam arquivo(s) obrigatorio(s) para o modo '{self.mode}': "
+                f"{', '.join(missing_files)}"
+            )
+            print(f"[ERRO] Total necessario para '{self.mode}': {', '.join(self.target_jars)}")
+            return False
+
+        return True
+
     def check_target_files(self):
         print(f"Pasta de entrada: {self.input_dir}")
         print(f"Pasta de destino: {self.output_dir}\n")
@@ -1414,7 +1455,7 @@ def main():
         if not unpacker.check_tools():
             sys.exit(1)
         existing_files = unpacker.check_target_files()
-        if not existing_files:
+        if not existing_files or not unpacker.validate_strict_inputs():
             sys.exit(1)
         unpacker.run_full_pipeline(existing_files)
     finally:
