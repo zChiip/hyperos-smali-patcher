@@ -1,32 +1,29 @@
-name: Patch HyperOS JARs & APKs
+name: Patch ROM Jars
+
+run-name: Patch ${{ inputs.patch_mode }} (${{ inputs.input_tag }})
 
 on:
   workflow_dispatch:
     inputs:
       patch_mode:
-        description: "Modo (14..19)"
+        description: "Modo do patch (ex: dsv16, sysfix, fpsprops, devicelevel, oneplus_clock, fix_notif_delay)"
         required: true
         default: "dsv16"
-        type: choice
-        options:
-          - dsv16
-          - sysfix
-          - fpsprops
-          - devicelevel
-          - oneplus_clock
-          - fix_notif_delay
+        type: string
       android_version:
-        description: "Versão do Android (16 ou 17)"
+        description: "Versão do Android"
         required: true
         default: "17"
+        type: string
       input_tag:
-        description: "Tag da Release temporária (opcional)"
-        required: false
-        default: ""
-      java_heap:
-        description: "Heap JVM (ex: 2048m)"
+        description: "Tag da release temporária com os arquivos de entrada"
         required: true
+        type: string
+      java_heap:
+        description: "Heap da JVM (ex: 2048m)"
+        required: false
         default: "2048m"
+        type: string
 
 permissions:
   contents: write
@@ -39,61 +36,50 @@ jobs:
       - name: Checkout repositório
         uses: actions/checkout@v4
 
-      - name: Configurar Java 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
+      - name: Baixar arquivos da release de entrada
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.input_tag }}
+        run: |
+          mkdir -p input_files
+          gh release download "$INPUT_TAG" -R "${{ github.repository }}" -D input_files
 
-      - name: Garantir utilitário zip instalado
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq zip
-
-      - name: Configurar Python 3.11
+      - name: Configurar Python e Java
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Preparar pastas e baixar Release se existir
+      - name: Executar dsv_patcher.py
         env:
-          GH_TOKEN: ${{ github.token }}
-          INPUT_TAG: ${{ inputs.input_tag }}
-        run: |
-          mkdir -p work/input work/output
-          if [ -n "$INPUT_TAG" ]; then
-            gh release download "$INPUT_TAG" --dir work/input --clobber || echo "Release não encontrada, seguindo sem baixar..."
-          fi
-
-      - name: Rodar patch (${{ inputs.patch_mode }})
-        env:
-          DSV_JAVA_HEAP: ${{ inputs.java_heap }}
+          PATCH_MODE: ${{ inputs.patch_mode }}
+          ANDROID_VERSION: ${{ inputs.android_version }}
+          JAVA_HEAP: ${{ inputs.java_heap }}
+          INPUT_DIR: input_files
         run: |
           python3 scripts/dsv_patcher.py \
-            --mode "${{ inputs.patch_mode }}" \
-            --android-version "${{ inputs.android_version }}" \
-            --input-dir "work/input" \
-            --output-dir "work/output" \
-            --fps-dir "assets/fps" \
-            --tools-dir "tools"
+            --mode "$PATCH_MODE" \
+            --android "$ANDROID_VERSION" \
+            --input-dir "$INPUT_DIR" \
+            --heap "$JAVA_HEAP"
 
-      - name: Compactar resultados em um único ZIP
+      - name: Empacotar resultado em ZIP (se ainda não existir .zip)
         run: |
-          ZIP_NAME="patched-${{ inputs.patch_mode }}-a${{ inputs.android_version }}.zip"
-          mkdir -p work/output
-          touch "work/output/.keep"
-          (cd work/output && zip -r "../../${ZIP_NAME}" .)
-          echo "ZIP_FILE=${ZIP_NAME}" >> "$GITHUB_ENV"
+          mkdir -p output_release
+          if ls *.zip 1>/dev/null 2>&1; then
+            mv *.zip output_release/
+          elif ls input_files/out/*.zip 1>/dev/null 2>&1; then
+            mv input_files/out/*.zip output_release/
+          else
+            zip -r "output_release/patched_${{ inputs.patch_mode }}_${{ inputs.input_tag }}.zip" input_files
+          fi
 
-      - name: Enviar ZIP único como Artifact
-        uses: actions/upload-artifact@v4
+      - name: Publicar ZIP na Release para download direto
+        if: success()
+        uses: softprops/action-gh-release@v2
         with:
-          name: ${{ env.ZIP_FILE }}
-          path: ${{ env.ZIP_FILE }}
-          if-no-files-found: error
-
-      - name: Remover Release temporária de entrada
-        if: always() && inputs.input_tag != ''
+          tag_name: out-${{ inputs.input_tag }}
+          name: Patched Output (${{ inputs.input_tag }})
+          prerelease: true
+          files: output_release/*.zip
         env:
-          GH_TOKEN: ${{ github.token }}
-          INPUT_TAG: ${{ inputs.input_tag }}
-        run: |
-          gh release delete "$INPUT_TAG" --yes --cleanup-tag || true
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
