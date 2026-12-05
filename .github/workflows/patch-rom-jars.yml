@@ -52,8 +52,37 @@ jobs:
       - name: Baixar baksmali.jar e smali.jar oficiais
         run: |
           mkdir -p tools
-          curl -fSL "https://github.com/baksmali/smali/releases/download/v3.0.10/baksmali-3.0.10-fat.jar" -o tools/baksmali.jar
-          curl -fSL "https://github.com/baksmali/smali/releases/download/v3.0.10/smali-3.0.10-fat.jar" -o tools/smali.jar
+          python3 - <<'EOF'
+          import json
+          import urllib.request
+
+          req = urllib.request.Request(
+              "https://api.github.com/repos/baksmali/smali/releases/latest",
+              headers={"User-Agent": "github-actions-patcher"},
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              data = json.loads(resp.read().decode("utf-8"))
+
+          assets = data.get("assets", [])
+          baksmali_url = None
+          smali_url = None
+
+          for a in assets:
+              name = a.get("name", "").lower()
+              url = a.get("browser_download_url", "")
+              if name.endswith(".jar") and "baksmali" in name and not baksmali_url:
+                  baksmali_url = url
+              elif name.endswith(".jar") and "smali" in name and "baksmali" not in name and not smali_url:
+                  smali_url = url
+
+          if not baksmali_url or not smali_url:
+              raise RuntimeError(f"JARs nao encontrados na release: {[a.get('name') for a in assets]}")
+
+          for dest, url in [("tools/baksmali.jar", baksmali_url), ("tools/smali.jar", smali_url)]:
+              print(f"Baixando {url} -> {dest}")
+              with urllib.request.urlopen(url, timeout=60) as r, open(dest, "wb") as f:
+                  f.write(r.read())
+          EOF
           java -jar tools/baksmali.jar --version
           java -jar tools/smali.jar --version
 
