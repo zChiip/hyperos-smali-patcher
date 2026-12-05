@@ -370,36 +370,117 @@
       };
     }
 
-    function fileToBase64(file) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = String(reader.result || "");
-          const base64 = result.includes(",") ? result.split(",")[1] : result;
-          resolve(base64);
-        };
-        reader.onerror = () => reject(new Error(`Falha ao ler o arquivo ${file.name}.`));
-        reader.readAsDataURL(file);
-      });
+    function arrayBufferToBase64(buffer) {
+      const bytes = new Uint8Array(buffer);
+      const chunkSize = 0x8000;
+      const chunks = [];
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+      }
+      return btoa(chunks.join(""));
     }
 
-    async function uploadFileViaContentsApi(token, branchVal, tag, file, cleanName) {
-      const base64Content = await fileToBase64(file);
-      const path = `_patch_inputs/${tag}/${cleanName}`;
-      const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/contents/${path}`, {
-        method: "PUT",
+    async function fileToBase64(file) {
+      const buffer = await file.arrayBuffer();
+      return arrayBufferToBase64(buffer);
+    }
+
+    async function createGitBlob(token, base64Content, fileName) {
+      const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/git/blobs`, {
+        method: "POST",
         headers: ghHeaders(token, { "Content-Type": "application/json" }),
         body: JSON.stringify({
-          message: `chore: upload ${cleanName} for ${tag}`,
           content: base64Content,
-          branch: branchVal || "main"
+          encoding: "base64"
         })
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(`Falha ao enviar ${cleanName} (${res.status}): ${JSON.stringify(data)}`);
+      if (!res.ok || !data.sha) {
+        throw new Error(`Falha ao criar blob de ${fileName} (${res.status}): ${JSON.stringify(data)}`);
       }
-      return data;
+      return data.sha;
+    }
+
+    async function uploadFilesViaGitDataApi(token, branchVal, tag, fileEntries, onProgress) {
+      const branch = branchVal || "main";
+
+      const refRes = await fetch(
+        `https://api.github.com/repos/${OWNER}/${REPO}/git/ref/heads/${encodeURIComponent(branch)}`,
+        { headers: ghHeaders(token), cache: "no-store" }
+      );
+      const refData = await refRes.json().catch(() => ({}));
+      if (!refRes.ok || !refData.object || !refData.object.sha) {
+        throw new Error(`Falha ao obter branch ${branch} (${refRes.status}): ${JSON.stringify(refData)}`);
+      }
+      const latestCommitSha = refData.object.sha;
+
+      const commitInfoRes = await fetch(
+        `https://api.github.com/repos/${OWNER}/${REPO}/git/commits/${latestCommitSha}`,
+        { headers: ghHeaders(token), cache: "no-store" }
+      );
+      const commitInfoData = await commitInfoRes.json().catch(() => ({}));
+      if (!commitInfoRes.ok || !commitInfoData.tree || !commitInfoData.tree.sha) {
+        throw new Error(`Falha ao obter tree base (${commitInfoRes.status}): ${JSON.stringify(commitInfoData)}`);
+      }
+      const baseTreeSha = commitInfoData.tree.sha;
+
+      const treeItems = [];
+      for (let i = 0; i < fileEntries.length; i++) {
+        const { file, cleanName } = fileEntries[i];
+        if (onProgress) onProgress(`Enviando ${cleanName} (${i + 1}/${fileEntries.length})...`);
+        const base64Content = await fileToBase64(file);
+        const blobSha = await createGitBlob(token, base64Content, cleanName);
+        treeItems.push({
+          path: `_patch_inputs/${tag}/${cleanName}`,
+          mode: "100644",
+          type: "blob",
+          sha: blobSha
+        });
+      }
+
+      if (onProgress) onProgress("Registrando arquivos no repositório...");
+      const treeRes = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/git/trees`, {
+        method: "POST",
+        headers: ghHeaders(token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          base_tree: baseTreeSha,
+          tree: treeItems
+        })
+      });
+      const treeData = await treeRes.json().catch(() => ({}));
+      if (!treeRes.ok || !treeData.sha) {
+        throw new Error(`Falha ao criar tree (${treeRes.status}): ${JSON.stringify(treeData)}`);
+      }
+
+      const newCommitRes = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/git/commits`, {
+        method: "POST",
+        headers: ghHeaders(token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          message: `chore: upload inputs for ${tag}`,
+          tree: treeData.sha,
+          parents: [latestCommitSha]
+        })
+      });
+      const newCommitData = await newCommitRes.json().catch(() => ({}));
+      if (!newCommitRes.ok || !newCommitData.sha) {
+        throw new Error(`Falha ao criar commit (${newCommitRes.status}): ${JSON.stringify(newCommitData)}`);
+      }
+
+      const updateRefRes = await fetch(
+        `https://api.github.com/repos/${OWNER}/${REPO}/git/refs/heads/${encodeURIComponent(branch)}`,
+        {
+          method: "PATCH",
+          headers: ghHeaders(token, { "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            sha: newCommitData.sha,
+            force: false
+          })
+        }
+      );
+      const updateRefData = await updateRefRes.json().catch(() => ({}));
+      if (!updateRefRes.ok) {
+        throw new Error(`Falha ao atualizar branch ${branch} (${updateRefRes.status}): ${JSON.stringify(updateRefData)}`);
+      }
     }
 
     async function dispatchWorkflow(token, branchVal, inputs) {
@@ -612,7 +693,11 @@
       }
 
       runBtn.disabled = true;
-      const sentNamesText = files.map((f) => normalizeFileName(f.name, cfg)).join(", ");
+      const fileEntries = files.map((file) => ({
+        file,
+        cleanName: normalizeFileName(file.name, cfg)
+      }));
+      const sentNamesText = fileEntries.map((f) => f.cleanName).join(", ");
       const tag = `run-${Date.now()}`;
       const lines = [
         { htmlText: `Reconheceu ${files.length} arquivo(s): <strong>${escapeHtml(sentNamesText)}</strong>`, badge: "OK" },
@@ -621,10 +706,10 @@
       renderLines(lines);
 
       try {
-        for (const file of files) {
-          const cleanName = normalizeFileName(file.name, cfg);
-          await uploadFileViaContentsApi(token, branchVal, tag, file, cleanName);
-        }
+        await uploadFilesViaGitDataApi(token, branchVal, tag, fileEntries, (statusMsg) => {
+          lines[1] = { htmlText: escapeHtml(statusMsg), badge: "RUNNING" };
+          renderLines(lines);
+        });
 
         lines[1] = { htmlText: `Arquivos enviados: <strong>${escapeHtml(sentNamesText)}</strong>`, badge: "OK" };
         lines.push({ htmlText: `Disparando ${escapeHtml(WORKFLOW_FILE)}...`, badge: "RUNNING" });
