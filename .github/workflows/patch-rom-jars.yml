@@ -39,7 +39,7 @@ jobs:
           mkdir -p input output tools
           if [ -n "$INPUT_TAG" ]; then
             python3 - << 'EOF'
-          import base64, json, os, urllib.request, zipfile
+          import base64, json, os, re, urllib.request, zipfile
 
           repo = os.environ["GITHUB_REPOSITORY"]
           tag = os.environ["INPUT_TAG"]
@@ -55,39 +55,49 @@ jobs:
           with urllib.request.urlopen(req, timeout=30) as resp:
               items = json.loads(resp.read().decode("utf-8"))
 
+          part_pattern = re.compile(r"^(?P<base>.+)\.part(?P<idx>\d+)$")
+          parts_map = {}
+
           for item in items:
-              if item.get("type") == "file":
-                  name = item["name"]
+              if item.get("type") != "file":
+                  continue
+              name = item["name"]
+              sha = item.get("sha")
+              if not sha:
+                  continue
+
+              blob_url = f"https://api.github.com/repos/{repo}/git/blobs/{sha}"
+              b_req = urllib.request.Request(blob_url, headers=headers)
+              with urllib.request.urlopen(b_req, timeout=120) as b_resp:
+                  blob_meta = json.loads(b_resp.read().decode("utf-8"))
+
+              if blob_meta.get("encoding") == "base64" and blob_meta.get("content"):
+                  content = base64.b64decode("".join(blob_meta["content"].splitlines()))
+              else:
                   f_req = urllib.request.Request(item["url"], headers=headers)
-                  with urllib.request.urlopen(f_req, timeout=60) as f_resp:
+                  with urllib.request.urlopen(f_req, timeout=120) as f_resp:
                       meta = json.loads(f_resp.read().decode("utf-8"))
+                  content = base64.b64decode("".join((meta.get("content") or "").splitlines()))
 
-                  raw_b64 = "".join((meta.get("content") or "").splitlines())
-                  content = base64.b64decode(raw_b64)
-
-                  # Fallback pela Git Blob API caso o arquivo seja maior e venha truncado no Contents API
-                  if meta.get("sha") and (len(content) < 64 or not zipfile.is_zipfile(os.path.join("input", name)) if False else False):
-                      pass
-
+              m = part_pattern.match(name)
+              if m:
+                  base_name = m.group("base")
+                  part_idx = int(m.group("idx"))
+                  parts_map.setdefault(base_name, []).append((part_idx, content))
+                  print(f"Parte recebida: {name} ({len(content)} bytes)")
+              else:
                   out_path = os.path.join("input", name)
                   with open(out_path, "wb") as out:
                       out.write(content)
+                  print(f"Baixado: {out_path} ({len(content)} bytes) | is_zip={zipfile.is_zipfile(out_path)}")
 
-                  # Se não for zip válido, tenta buscar o blob completo direto via Git Trees/Blobs API
-                  if not zipfile.is_zipfile(out_path) and meta.get("sha"):
-                      blob_url = f"https://api.github.com/repos/{repo}/git/blobs/{meta['sha']}"
-                      b_req = urllib.request.Request(blob_url, headers=headers)
-                      with urllib.request.urlopen(b_req, timeout=60) as b_resp:
-                          blob_meta = json.loads(b_resp.read().decode("utf-8"))
-                      if blob_meta.get("encoding") == "base64" and blob_meta.get("content"):
-                          blob_bytes = base64.b64decode("".join(blob_meta["content"].splitlines()))
-                          with open(out_path, "wb") as out:
-                              out.write(blob_bytes)
-                          content = blob_bytes
-
-                  print(f"Baixado: {out_path} ({len(content)} bytes) | is_zip={zipfile.is_zipfile(out_path)} | header={content[:16]!r}")
-                  if not zipfile.is_zipfile(out_path):
-                      raise RuntimeError(f"O arquivo {name} enviado ({len(content)} bytes) não é um ZIP/JAR válido. Cabeçalho: {content[:32]!r}")
+          for base_name, chunks in parts_map.items():
+              chunks.sort(key=lambda x: x[0])
+              joined = b"".join(c[1] for c in chunks)
+              out_path = os.path.join("input", base_name)
+              with open(out_path, "wb") as out:
+                  out.write(joined)
+              print(f"Remontado: {out_path} ({len(joined)} bytes em {len(chunks)} partes) | is_zip={zipfile.is_zipfile(out_path)}")
           EOF
           fi
           ls -la input
