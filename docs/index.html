@@ -225,6 +225,7 @@
     const REPO = "hyperos-smali-patcher";
     const WORKFLOW_FILE = "patch-rom-jars.yml";
     const TOKEN_STORAGE_KEY = "hyperos_patcher_gh_token";
+    const CHUNK_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB por blob
 
     const MODE_REQUIREMENTS = {
       dsv16: {
@@ -370,8 +371,7 @@
       };
     }
 
-    function arrayBufferToBase64(buffer) {
-      const bytes = new Uint8Array(buffer);
+    function uint8ToBase64(bytes) {
       const chunkSize = 0x8000;
       const chunks = [];
       for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -380,12 +380,7 @@
       return btoa(chunks.join(""));
     }
 
-    async function fileToBase64(file) {
-      const buffer = await file.arrayBuffer();
-      return arrayBufferToBase64(buffer);
-    }
-
-    async function createGitBlob(token, base64Content, fileName) {
+    async function createGitBlob(token, base64Content, label) {
       const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/git/blobs`, {
         method: "POST",
         headers: ghHeaders(token, { "Content-Type": "application/json" }),
@@ -396,7 +391,7 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.sha) {
-        throw new Error(`Falha ao criar blob de ${fileName} (${res.status}): ${JSON.stringify(data)}`);
+        throw new Error(`Falha ao criar blob de ${label} (${res.status}): ${JSON.stringify(data)}`);
       }
       return data.sha;
     }
@@ -427,15 +422,39 @@
       const treeItems = [];
       for (let i = 0; i < fileEntries.length; i++) {
         const { file, cleanName } = fileEntries[i];
-        if (onProgress) onProgress(`Enviando ${cleanName} (${i + 1}/${fileEntries.length})...`);
-        const base64Content = await fileToBase64(file);
-        const blobSha = await createGitBlob(token, base64Content, cleanName);
-        treeItems.push({
-          path: `_patch_inputs/${tag}/${cleanName}`,
-          mode: "100644",
-          type: "blob",
-          sha: blobSha
-        });
+        const buffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+
+        if (bytes.length <= CHUNK_SIZE_BYTES) {
+          if (onProgress) onProgress(`Enviando ${cleanName} (${i + 1}/${fileEntries.length})...`);
+          const b64 = uint8ToBase64(bytes);
+          const blobSha = await createGitBlob(token, b64, cleanName);
+          treeItems.push({
+            path: `_patch_inputs/${tag}/${cleanName}`,
+            mode: "100644",
+            type: "blob",
+            sha: blobSha
+          });
+        } else {
+          const totalParts = Math.ceil(bytes.length / CHUNK_SIZE_BYTES);
+          for (let p = 0; p < totalParts; p++) {
+            const start = p * CHUNK_SIZE_BYTES;
+            const end = Math.min(start + CHUNK_SIZE_BYTES, bytes.length);
+            const partSuffix = String(p).padStart(3, "0");
+            const partName = `${cleanName}.part${partSuffix}`;
+            if (onProgress) {
+              onProgress(`Enviando ${cleanName} parte ${p + 1}/${totalParts} (${i + 1}/${fileEntries.length})...`);
+            }
+            const b64 = uint8ToBase64(bytes.subarray(start, end));
+            const blobSha = await createGitBlob(token, b64, partName);
+            treeItems.push({
+              path: `_patch_inputs/${tag}/${partName}`,
+              mode: "100644",
+              type: "blob",
+              sha: blobSha
+            });
+          }
+        }
       }
 
       if (onProgress) onProgress("Registrando arquivos no repositório...");
