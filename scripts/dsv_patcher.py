@@ -261,20 +261,21 @@ class FrameworkUnpacker:
             with zipfile.ZipFile(jar_path, "r") as zip_ref:
                 zip_ref.extractall(output_dir)
             print(f"[OK] {jar_file} extraido em {output_dir.name}")
-            self.unpack_dex_files(output_dir, jar_file)
+            if not self.unpack_dex_files(output_dir, jar_file):
+                return False
             return True
         except Exception as e:
             print(f"[ERRO] Falha ao extrair {jar_file}: {e}")
             return False
 
-    def unpack_dex_files(self, jar_dir: Path, jar_name: str):
+    def unpack_dex_files(self, jar_dir: Path, jar_name: str) -> bool:
         dex_files = sorted(
             jar_dir.rglob("*.dex"),
             key=lambda p: (0 if p.name == "classes.dex" else 1, p.name),
         )
         if not dex_files:
             print(f"[INFO] Sem arquivos DEX em {jar_name}")
-            return
+            return True
 
         tasks = []
         for dex_file in dex_files:
@@ -286,6 +287,7 @@ class FrameworkUnpacker:
             smali_dir.mkdir(exist_ok=True)
             tasks.append((dex_file, smali_dir))
 
+        all_ok = True
         max_workers = min(4, len(tasks))
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             futures = {
@@ -298,7 +300,11 @@ class FrameworkUnpacker:
                 if ok:
                     print(f"  [OK] {dex_file.name} -> {smali_dir.name}")
                 else:
-                    print(f"  [ERRO] {dex_file.name}: {err}")
+                    all_ok = False
+                    err_clean = (err or "falha no baksmali").strip().splitlines()[0]
+                    print(f"  [ERRO] {dex_file.name}: {err_clean}")
+
+        return all_ok
 
     def _run_baksmali(self, dex_path: Path, smali_dir: Path):
         try:
@@ -315,7 +321,7 @@ class FrameworkUnpacker:
             subprocess.run(cmd, capture_output=True, text=True, check=True)
             return True, ""
         except subprocess.CalledProcessError as e:
-            return False, e.stderr
+            return False, e.stderr or e.stdout or ""
 
     def _record_patch(self, label: str, detail: str):
         self.patch_report["patched_files"].append({"target": label, "detail": detail})
@@ -1300,9 +1306,9 @@ class FrameworkUnpacker:
             str(self.smali_api_level),
         ]
         res = subprocess.run(cmd, capture_output=True, text=True)
-        return res.returncode == 0, res.stderr
+        return res.returncode == 0, res.stderr or res.stdout or ""
 
-    def repack_all_classes(self):
+    def repack_all_classes(self) -> bool:
         print(f"\nRecompilando classes DEX (Android {self.android_version})")
 
         jar_order = [
@@ -1314,6 +1320,7 @@ class FrameworkUnpacker:
             ("PowerKeeper.apk", "powerkeeper_unpacked"),
         ]
 
+        overall_ok = True
         for jar_name, folder_name in jar_order:
             if jar_name not in self.target_jars:
                 continue
@@ -1342,10 +1349,14 @@ class FrameworkUnpacker:
                         shutil.rmtree(dir_path, ignore_errors=True)
                     else:
                         has_error = True
-                        print(f"    [ERRO] {jar_name}: erro em {dir_path.name}: {err}")
+                        overall_ok = False
+                        err_clean = err.strip().splitlines()[0] if err.strip() else "falha no smali"
+                        print(f"    [ERRO] {jar_name}: erro em {dir_path.name}: {err_clean}")
 
             if not has_error:
                 print(f"    [OK] {jar_name}: classes compiladas")
+
+        return overall_ok
 
     @staticmethod
     def _write_aligned_zip_entry(zipf: zipfile.ZipFile, full_path: str, arcname: str, compress_type: int):
@@ -1394,7 +1405,7 @@ class FrameworkUnpacker:
             print(f"  [OK] Salvo apenas o arquivo final: {final_out}")
             shutil.rmtree(dir_path, ignore_errors=True)
 
-    def run_full_pipeline(self, existing_files):
+    def run_full_pipeline(self, existing_files) -> bool:
         if self.mode == "sysfix":
             label = "Correcao Internal Error Android System"
         elif self.mode == "fpsprops":
@@ -1411,14 +1422,19 @@ class FrameworkUnpacker:
         print(f"\nIniciando pipeline {label}...")
         if not self.has_unpacked_dirs():
             for jar_file in existing_files:
-                self.unpack_jar(jar_file)
+                if not self.unpack_jar(jar_file):
+                    print(f"[ERRO] Falha ao descompilar {jar_file}; abortando pipeline.")
+                    return False
         else:
             print("[INFO] Pastas *_unpacked ja presentes; reaproveitando.")
 
         self.apply_selected_patch()
-        self.repack_all_classes()
+        if not self.repack_all_classes():
+            print("[ERRO] Falha ao recompilar classes DEX com smali.jar; abortando empacotamento.")
+            return False
         self.repack_all_jar_files()
         print(f"\n[OK] Concluido! Arquivos finais em: {self.output_dir}")
+        return True
 
     def cleanup(self):
         try:
@@ -1457,7 +1473,8 @@ def main():
         existing_files = unpacker.check_target_files()
         if not existing_files or not unpacker.validate_strict_inputs():
             sys.exit(1)
-        unpacker.run_full_pipeline(existing_files)
+        if not unpacker.run_full_pipeline(existing_files):
+            sys.exit(1)
     finally:
         unpacker.cleanup()
 
