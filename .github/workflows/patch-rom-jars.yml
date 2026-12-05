@@ -3,10 +3,14 @@ name: patch
 on:
   workflow_dispatch:
     inputs:
-      mode:
+      patch_mode:
         description: "Patch mode"
         required: false
-        default: "dsv"
+        default: "sysfix"
+      input_tag:
+        description: "Input release tag"
+        required: false
+        default: ""
       android_version:
         description: "Android version"
         required: false
@@ -15,10 +19,6 @@ on:
         description: "JVM heap"
         required: false
         default: "2048m"
-      release_tag:
-        description: "Release tag"
-        required: false
-        default: ""
 
 permissions:
   contents: write
@@ -33,11 +33,11 @@ jobs:
       - name: Baixar arquivos da release de entrada
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+          INPUT_TAG: ${{ github.event.inputs.input_tag }}
         run: |
           mkdir -p input output tools
-          if [ -n "$RELEASE_TAG" ]; then
-            gh release download "$RELEASE_TAG" --dir input --clobber
+          if [ -n "$INPUT_TAG" ]; then
+            gh release download "$INPUT_TAG" --dir input --clobber
           fi
           ls -la input
 
@@ -112,7 +112,7 @@ jobs:
       - name: Executar dsv_patcher.py
         run: |
           python3 scripts/dsv_patcher.py \
-            --mode "${{ github.event.inputs.mode }}" \
+            --mode "${{ github.event.inputs.patch_mode }}" \
             --android-version "${{ github.event.inputs.android_version }}" \
             --java-heap "${{ github.event.inputs.java_heap }}" \
             --input-dir input \
@@ -124,15 +124,15 @@ jobs:
         run: |
           cd output
           if ! ls *.zip >/dev/null 2>&1; then
-            zip -r "patched_${{ github.event.inputs.mode }}_android${{ github.event.inputs.android_version }}.zip" .
+            zip -r "patched_${{ github.event.inputs.patch_mode }}_android${{ github.event.inputs.android_version }}.zip" .
           fi
           ls -la
 
       - name: Publicar ZIP na Release para download direto
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+          INPUT_TAG: ${{ github.event.inputs.input_tag }}
         run: |
-          if [ -n "$RELEASE_TAG" ]; then
-            gh release upload "$RELEASE_TAG" output/*.zip --clobber
+          if [ -n "$INPUT_TAG" ]; then
+            gh release upload "$INPUT_TAG" output/*.zip --clobber
           fi
