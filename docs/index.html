@@ -99,6 +99,26 @@
       font-weight: 600;
       cursor: pointer;
     }
+    button.download-btn {
+      width: 100%;
+      margin-top: 10px;
+      padding: 13px;
+      border: 0;
+      border-radius: 12px;
+      background: #16a34a;
+      color: #fff;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.2s ease, background 0.2s ease;
+    }
+    button.download-btn:disabled {
+      background: #262930;
+      color: #6b7280;
+      border: 1px solid #374151;
+      opacity: 0.7;
+      cursor: not-allowed;
+    }
     button:disabled {
       opacity: 0.6;
       cursor: not-allowed;
@@ -158,7 +178,7 @@
 <body>
   <div class="card">
     <h1>HyperOS Smali Patcher</h1>
-    <p class="sub">Escolha o patch, selecione os arquivos no dispositivo e inicie o processo direto.</p>
+    <p class="sub">Escolha o patch, selecione os arquivos no dispositivo e inicie o processo direto pelo GitHub Actions.</p>
 
     <label for="githubToken">Token do GitHub (salvo localmente no navegador)</label>
     <div class="token-row">
@@ -193,6 +213,7 @@
     <input id="filesInput" type="file" multiple accept=".jar,.apk,.zip" />
 
     <button id="runBtn" class="primary-btn" type="button">Executar automação</button>
+    <button id="downloadBtn" class="download-btn" type="button" disabled>Baixar ZIP compilado</button>
 
     <div id="monitor" class="monitor-box">
       <span class="muted">Aguardando execução...</span>
@@ -200,7 +221,9 @@
   </div>
 
   <script>
-    const BACKEND_URL = "https://hyperos-smali-patcher-1.onrender.com";
+    const OWNER = "zChiip";
+    const REPO = "hyperos-smali-patcher";
+    const WORKFLOW_FILE = "patch-rom-jars.yml";
     const TOKEN_STORAGE_KEY = "hyperos_patcher_gh_token";
 
     const MODE_REQUIREMENTS = {
@@ -208,44 +231,36 @@
         label: "Disable Signature Verification (Android 16 / 17)",
         files: ["framework.jar", "services.jar", "miui-services.jar"],
         aliases: {},
-        allowZip: false,
         note: "Envie exatamente os 3 arquivos: framework.jar, services.jar e miui-services.jar."
       },
       sysfix: {
         label: "Fix Internal Error (Android System)",
         files: ["services.jar"],
         aliases: {},
-        allowZip: false,
         note: "Envie exatamente 1 arquivo: services.jar."
       },
       fpsprops: {
         label: "Unlock FPS & Graphics (Games Props)",
         files: ["framework.jar"],
         aliases: {},
-        allowZip: false,
         note: "Envie exatamente 1 arquivo: framework.jar."
       },
       devicelevel: {
         label: "Unlock Device Level (High / Extreme)",
         files: ["MiuiBooster.jar"],
         aliases: {},
-        allowZip: false,
         note: "Envie exatamente 1 arquivo: MiuiBooster.jar."
       },
       oneplus_clock: {
         label: "Add OnePlus Clock (SystemUI)",
         files: ["MiuiSystemUI.apk"],
         aliases: {},
-        allowZip: false,
         note: "Envie exatamente 1 arquivo: MiuiSystemUI.apk."
       },
       fix_notif_delay: {
         label: "Fix Notification Delay (Push / Background)",
         files: ["PowerKeeper.apk", "miui-services.jar", "MiuiSystemUI.apk"],
-        aliases: {
-          "powerkeeper.apk": "PowerKeeper.apk"
-        },
-        allowZip: false,
+        aliases: { "powerkeeper.apk": "PowerKeeper.apk" },
         note: "Envie os 3 arquivos: PowerKeeper.apk, miui-services.jar e MiuiSystemUI.apk."
       }
     };
@@ -258,41 +273,46 @@
     const reqHintEl = document.getElementById("reqHint");
     const filesInputEl = document.getElementById("filesInput");
     const runBtn = document.getElementById("runBtn");
+    const downloadBtn = document.getElementById("downloadBtn");
     const monitorEl = document.getElementById("monitor");
 
+    let readyAsset = null;
+
+    function resetDownloadButton() {
+      readyAsset = null;
+      downloadBtn.disabled = true;
+      downloadBtn.textContent = "Baixar ZIP compilado";
+    }
+
+    function enableDownloadButton(asset) {
+      readyAsset = asset;
+      downloadBtn.disabled = false;
+      downloadBtn.textContent = `Baixar ${asset.name}`;
+    }
+
     function updateTokenStatus() {
-      const val = githubTokenEl.value.trim();
-      if (val) {
-        tokenStatusEl.textContent = "Token carregado neste navegador (salvo automaticamente ao executar).";
-      } else {
-        tokenStatusEl.textContent = "Cole seu token github_pat_... uma vez; ele ficará salvo no navegador.";
-      }
+      tokenStatusEl.textContent = githubTokenEl.value.trim()
+        ? "Token carregado neste navegador (salvo automaticamente)."
+        : "Cole seu token github_pat_... uma vez; ele ficará salvo no navegador.";
     }
 
     function loadSavedToken() {
       try {
         const saved = localStorage.getItem(TOKEN_STORAGE_KEY);
-        if (saved) {
-          githubTokenEl.value = saved;
-        }
+        if (saved) githubTokenEl.value = saved;
       } catch (_) {}
       updateTokenStatus();
     }
 
     function saveToken(token) {
       try {
-        if (token) {
-          localStorage.setItem(TOKEN_STORAGE_KEY, token);
-        } else {
-          localStorage.removeItem(TOKEN_STORAGE_KEY);
-        }
+        if (token) localStorage.setItem(TOKEN_STORAGE_KEY, token);
+        else localStorage.removeItem(TOKEN_STORAGE_KEY);
       } catch (_) {}
       updateTokenStatus();
     }
 
-    githubTokenEl.addEventListener("input", () => {
-      saveToken(githubTokenEl.value.trim());
-    });
+    githubTokenEl.addEventListener("input", () => saveToken(githubTokenEl.value.trim()));
 
     toggleTokenBtn.addEventListener("click", () => {
       const isPassword = githubTokenEl.type === "password";
@@ -317,106 +337,230 @@
     function renderLines(lines) {
       monitorEl.innerHTML = lines.map((item) => {
         const textHtml = `<span class="log-text">${item.htmlText}</span>`;
-        if (!item.badge) {
-          return `<div class="log-line">${textHtml}</div>`;
-        }
+        if (!item.badge) return `<div class="log-line">${textHtml}</div>`;
         let cls = "badge-run";
         if (item.badge === "OK") cls = "badge-ok";
-        else if (item.badge === "SKIP" || item.badge === "ERRO") cls = "badge-err";
+        else if (item.badge === "ERRO") cls = "badge-err";
         return `<div class="log-line">${textHtml}<span class="badge ${cls}">${escapeHtml(item.badge)}</span></div>`;
       }).join("");
     }
 
     function getModeConfig(mode) {
-      return MODE_REQUIREMENTS[mode] || {
-        label: mode,
-        files: [],
-        aliases: {},
-        allowZip: false,
-        note: "Selecione os arquivos compatíveis com o modo escolhido."
-      };
+      return MODE_REQUIREMENTS[mode] || { label: mode, files: [], aliases: {}, note: "" };
     }
 
     function normalizeFileName(rawName, cfg) {
       const lower = rawName.toLowerCase();
-      if (cfg.aliases && cfg.aliases[lower]) {
-        return cfg.aliases[lower];
-      }
+      if (cfg.aliases && cfg.aliases[lower]) return cfg.aliases[lower];
       const match = cfg.files.find((f) => f.toLowerCase() === lower);
       return match || rawName;
     }
 
     function renderModeHint() {
       const cfg = getModeConfig(patchModeEl.value);
-      const reqList = cfg.files.join(", ");
-      reqHintEl.innerHTML = `<strong>Arquivos necessários (${cfg.files.length}):</strong> ${reqList}<br>${cfg.note}`;
+      reqHintEl.innerHTML = `<strong>Arquivos necessários (${cfg.files.length}):</strong> ${cfg.files.join(", ")}<br>${cfg.note}`;
     }
 
-    function triggerBrowserDownload(url) {
-      const a = document.createElement("a");
-      a.href = url;
-      a.setAttribute("download", "");
-      a.rel = "noopener";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+    function ghHeaders(token, extra = {}) {
+      return {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        ...extra
+      };
     }
 
-    async function waitAndDownload(tag, ref, baseLines, headers) {
-      const intervalMs = 4000;
-      const maxAttempts = 150;
+    async function createTempRelease(token, branchVal, tag) {
+      const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases`, {
+        method: "POST",
+        headers: ghHeaders(token, { "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          tag_name: tag,
+          target_commitish: branchVal || "main",
+          name: `Temp Input ${tag}`,
+          body: "Release temporária gerada pelo HyperOS Smali Patcher",
+          draft: false,
+          prerelease: true
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(`Falha ao criar release temporária (${res.status}): ${JSON.stringify(data)}`);
+      }
+      return data;
+    }
 
-      for (let i = 1; i <= maxAttempts; i++) {
+    async function uploadReleaseAsset(token, uploadUrlTemplate, file, cleanName) {
+      const uploadBase = uploadUrlTemplate.replace(/\{\?.*\}/, "");
+      const url = `${uploadBase}?name=${encodeURIComponent(cleanName)}`;
+      const res = await fetch(url, {
+        method: "POST",
+        headers: ghHeaders(token, {
+          "Content-Type": file.type || "application/octet-stream"
+        }),
+        body: file
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(`Falha ao enviar ${cleanName} (${res.status}): ${JSON.stringify(data)}`);
+      }
+      return data;
+    }
+
+    async function dispatchWorkflow(token, branchVal, inputs) {
+      const res = await fetch(
+        `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
+        {
+          method: "POST",
+          headers: ghHeaders(token, { "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            ref: branchVal || "main",
+            inputs
+          })
+        }
+      );
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(`Falha ao disparar workflow (${res.status}): ${JSON.stringify(data)}`);
+      }
+    }
+
+    async function findLatestWorkflowRun(token, startedAfterMs) {
+      const res = await fetch(
+        `https://api.github.com/repos/${OWNER}/${REPO}/actions/workflows/${WORKFLOW_FILE}/runs?per_page=5`,
+        { headers: ghHeaders(token), cache: "no-store" }
+      );
+      if (!res.ok) return null;
+      const data = await res.json().catch(() => ({}));
+      const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+      return runs.find((r) => {
+        const created = Date.parse(r.created_at || "");
+        return !Number.isNaN(created) && created >= startedAfterMs - 15000;
+      }) || runs[0] || null;
+    }
+
+    async function fetchOutputZipAsset(token, tag) {
+      const res = await fetch(
+        `https://api.github.com/repos/${OWNER}/${REPO}/releases/tags/${encodeURIComponent(tag)}`,
+        { headers: ghHeaders(token), cache: "no-store" }
+      );
+      if (!res.ok) return null;
+      const rel = await res.json().catch(() => ({}));
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      return assets.find((a) => (a.name || "").toLowerCase().endsWith(".zip")) || null;
+    }
+
+    async function monitorWorkflowAndRelease(token, tag, startedAfterMs, baseLines) {
+      const maxAttempts = 120;
+      const intervalMs = 5000;
+      let runId = null;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         await new Promise((r) => setTimeout(r, intervalMs));
 
-        const query = new URLSearchParams({ tag, ref: ref || "main" });
-        const resp = await fetch(`${BACKEND_URL}/status?${query.toString()}`, { headers });
-        if (!resp.ok) continue;
-
-        const st = await resp.json();
-        const dynamicLines = [...baseLines];
-
-        if (Array.isArray(st.steps) && st.steps.length > 0) {
-          for (const step of st.steps) {
-            dynamicLines.push({
-              htmlText: escapeHtml(step.name),
-              badge: step.badge || "RUNNING"
-            });
-          }
-        } else {
-          dynamicLines.push({
-            htmlText: `Aguardando etapas do workflow (verificação ${i})...`,
-            badge: "RUNNING"
-          });
+        if (!runId) {
+          const found = await findLatestWorkflowRun(token, startedAfterMs);
+          if (found) runId = found.id;
         }
 
-        if (st.status === "completed") {
-          if (st.conclusion === "success" && st.download_url) {
-            dynamicLines.push({
-              htmlText: `<strong>Patches adicionados e processo finalizado com sucesso — iniciando download...</strong>`,
-              badge: "OK"
-            });
-            renderLines(dynamicLines);
-            triggerBrowserDownload(st.download_url);
-            return;
-          }
+        if (!runId) {
+          renderLines([
+            ...baseLines,
+            { htmlText: `Aguardando fila do GitHub Actions (tentativa ${attempt})...`, badge: "RUNNING" }
+          ]);
+          continue;
+        }
 
-          dynamicLines.push({
-            htmlText: `Processo finalizado com status: <strong>${escapeHtml(st.conclusion || st.status)}</strong>`,
-            badge: "ERRO"
-          });
-          renderLines(dynamicLines);
+        const runRes = await fetch(
+          `https://api.github.com/repos/${OWNER}/${REPO}/actions/runs/${runId}`,
+          { headers: ghHeaders(token), cache: "no-store" }
+        );
+        if (!runRes.ok) continue;
+        const run = await runRes.json().catch(() => ({}));
+
+        if (run.status !== "completed") {
+          renderLines([
+            ...baseLines,
+            {
+              htmlText: `Compilando no GitHub Actions (status: <strong>${escapeHtml(run.status || "in_progress")}</strong>)...`,
+              badge: "RUNNING"
+            }
+          ]);
+          continue;
+        }
+
+        if (run.conclusion !== "success") {
+          renderLines([
+            ...baseLines,
+            {
+              htmlText: `Workflow finalizado com falha: <strong>${escapeHtml(run.conclusion || "failed")}</strong>.`,
+              badge: "ERRO"
+            }
+          ]);
           return;
         }
 
-        renderLines(dynamicLines);
+        const zipAsset = await fetchOutputZipAsset(token, tag);
+        if (!zipAsset) {
+          renderLines([
+            ...baseLines,
+            { htmlText: "Workflow concluído, mas nenhum arquivo .zip foi encontrado na release.", badge: "ERRO" }
+          ]);
+          return;
+        }
+
+        enableDownloadButton({
+          apiUrl: zipAsset.url,
+          name: zipAsset.name,
+          token
+        });
+
+        renderLines([
+          ...baseLines,
+          {
+            htmlText: `<strong>Compilação concluída!</strong> Arquivo pronto: <strong>${escapeHtml(zipAsset.name)}</strong>. Toque no botão verde acima para baixar.`,
+            badge: "OK"
+          }
+        ]);
+        return;
       }
 
       renderLines([
         ...baseLines,
-        { htmlText: "<strong>Tempo limite de espera atingido.</strong>", badge: "ERRO" }
+        { htmlText: "<strong>Tempo limite de monitoramento atingido.</strong> Verifique a aba Releases no GitHub.", badge: "ERRO" }
       ]);
     }
+
+    downloadBtn.addEventListener("click", async () => {
+      if (!readyAsset) return;
+      const originalLabel = downloadBtn.textContent;
+      downloadBtn.disabled = true;
+      downloadBtn.textContent = "Baixando arquivo...";
+
+      try {
+        const res = await fetch(readyAsset.apiUrl, {
+          headers: ghHeaders(readyAsset.token, { Accept: "application/octet-stream" })
+        });
+        if (!res.ok) {
+          throw new Error(`Erro HTTP ${res.status} ao baixar asset.`);
+        }
+        const blob = await res.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = blobUrl;
+        a.download = readyAsset.name || "patched_output.zip";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 15000);
+        downloadBtn.textContent = `Baixar novamente (${readyAsset.name})`;
+      } catch (err) {
+        alert(`Falha no download: ${err.message}`);
+        downloadBtn.textContent = originalLabel;
+      } finally {
+        downloadBtn.disabled = false;
+      }
+    });
 
     patchModeEl.addEventListener("change", renderModeHint);
     renderModeHint();
@@ -427,15 +571,15 @@
       const patchMode = patchModeEl.value.trim();
       const cfg = getModeConfig(patchMode);
       const modeTitle = cfg.label;
-      const androidVersion = document.getElementById("androidVersion").value.trim();
-      const javaHeap = document.getElementById("javaHeap").value.trim();
+      const androidVersion = document.getElementById("androidVersion").value.trim() || "17";
+      const javaHeap = document.getElementById("javaHeap").value.trim() || "2048m";
       const branchVal = document.getElementById("branch").value.trim() || "main";
       const files = Array.from(filesInputEl.files || []);
 
+      resetDownloadButton();
+
       if (!token) {
-        renderLines([
-          { htmlText: "<strong>Informe o token do GitHub (github_pat_...) antes de executar.</strong>", badge: "ERRO" }
-        ]);
+        renderLines([{ htmlText: "<strong>Informe o token do GitHub (github_pat_...) antes de executar.</strong>", badge: "ERRO" }]);
         githubTokenEl.focus();
         return;
       }
@@ -451,11 +595,7 @@
       }
 
       const allowedLower = cfg.files.map((f) => f.toLowerCase());
-      const invalidFiles = files.filter((f) => {
-        const resolved = normalizeFileName(f.name, cfg).toLowerCase();
-        return !allowedLower.includes(resolved);
-      });
-
+      const invalidFiles = files.filter((f) => !allowedLower.includes(normalizeFileName(f.name, cfg).toLowerCase()));
       if (invalidFiles.length > 0) {
         renderLines([
           { htmlText: `<strong>Arquivo incompatível com "${escapeHtml(modeTitle)}".</strong>`, badge: "ERRO" },
@@ -478,60 +618,46 @@
 
       runBtn.disabled = true;
       const sentNamesText = files.map((f) => normalizeFileName(f.name, cfg)).join(", ");
-      const progressLines = [
-        {
-          htmlText: `Reconheceu ${files.length} arquivo(s): <strong>${escapeHtml(sentNamesText)}</strong>`,
-          badge: "OK"
-        },
-        {
-          htmlText: "Enviando arquivos e disparando automação...",
-          badge: "RUNNING"
-        }
+      const tag = `patch-input-${Date.now()}`;
+      const lines = [
+        { htmlText: `Reconheceu ${files.length} arquivo(s): <strong>${escapeHtml(sentNamesText)}</strong>`, badge: "OK" },
+        { htmlText: `Criando release temporária (${escapeHtml(tag)})...`, badge: "RUNNING" }
       ];
-      renderLines(progressLines);
-
-      const formData = new FormData();
-      formData.append("patch_mode", patchMode || "dsv16");
-      formData.append("android_version", androidVersion || "17");
-      formData.append("java_heap", javaHeap || "2048m");
-      formData.append("ref", branchVal);
-      formData.append("github_token", token);
-      for (const file of files) {
-        const cleanName = normalizeFileName(file.name, cfg);
-        formData.append("files", file, cleanName);
-      }
-
-      const authHeaders = {
-        Authorization: `Bearer ${token}`,
-        "X-GitHub-Token": token
-      };
+      renderLines(lines);
 
       try {
-        const res = await fetch(`${BACKEND_URL}/dispatch-upload`, {
-          method: "POST",
-          headers: authHeaders,
-          body: formData
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          renderLines([
-            progressLines[0],
-            { htmlText: `Falha no envio (${res.status}): ${escapeHtml(JSON.stringify(data))}`, badge: "ERRO" }
-          ]);
-          return;
+        const release = await createTempRelease(token, branchVal, tag);
+        lines[1] = { htmlText: `Release temporária criada (<strong>${escapeHtml(tag)}</strong>)`, badge: "OK" };
+        lines.push({ htmlText: "Enviando arquivos para a release...", badge: "RUNNING" });
+        renderLines(lines);
+
+        for (const file of files) {
+          const cleanName = normalizeFileName(file.name, cfg);
+          await uploadReleaseAsset(token, release.upload_url, file, cleanName);
         }
 
-        const readyLines = [
-          progressLines[0],
-          { htmlText: `Workflow disparado (tag: <strong>${escapeHtml(data.tag)}</strong>)`, badge: "OK" }
-        ];
-        renderLines(readyLines);
-        await waitAndDownload(data.tag, branchVal, readyLines, authHeaders);
+        lines[2] = { htmlText: `Arquivos enviados: <strong>${escapeHtml(sentNamesText)}</strong>`, badge: "OK" };
+        lines.push({ htmlText: `Disparando ${escapeHtml(WORKFLOW_FILE)}...`, badge: "RUNNING" });
+        renderLines(lines);
+
+        const startedAfterMs = Date.now();
+        await dispatchWorkflow(token, branchVal, {
+          patch_mode: patchMode,
+          android_version: androidVersion,
+          java_heap: javaHeap,
+          input_tag: tag
+        });
+
+        lines[3] = {
+          htmlText: `Workflow <strong>${escapeHtml(WORKFLOW_FILE)}</strong> disparado!`,
+          badge: "OK"
+        };
+        renderLines(lines);
+
+        await monitorWorkflowAndRelease(token, tag, startedAfterMs, lines);
       } catch (err) {
-        renderLines([
-          progressLines[0],
-          { htmlText: `Falha de rede: ${escapeHtml(err.message)}`, badge: "ERRO" }
-        ]);
+        lines.push({ htmlText: escapeHtml(err.message), badge: "ERRO" });
+        renderLines(lines);
       } finally {
         runBtn.disabled = false;
       }
