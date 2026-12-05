@@ -159,8 +159,8 @@ jobs:
             --java-heap "${{ github.event.inputs.java_heap }}" \
             --input-dir input \
             --output-dir output \
-            --baksmali tools/baksmali.jar \
-            --smali tools/smali.jar
+            --fps-dir assets/fps \
+            --tools-dir tools
 
       - name: Empacotar resultado em ZIP (se ainda não existir .zip)
         run: |
