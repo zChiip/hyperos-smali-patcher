@@ -1,4 +1,58 @@
-- name: Baixar baksmali.jar e smali.jar oficiais
+name: patch
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Patch mode"
+        required: false
+        default: "dsv"
+      android_version:
+        description: "Android version"
+        required: false
+        default: "17"
+      java_heap:
+        description: "JVM heap"
+        required: false
+        default: "2048m"
+      release_tag:
+        description: "Release tag"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repositório
+        uses: actions/checkout@v4
+
+      - name: Baixar arquivos da release de entrada
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          mkdir -p input output tools
+          if [ -n "$RELEASE_TAG" ]; then
+            gh release download "$RELEASE_TAG" --dir input --clobber
+          fi
+          ls -la input
+
+      - name: Configurar Python e Java
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Configurar Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Baixar baksmali.jar e smali.jar oficiais
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -54,3 +108,31 @@
               if size < 100000:
                   raise RuntimeError(f"Arquivo inválido ou corrompido: {path}")
           EOF
+
+      - name: Executar dsv_patcher.py
+        run: |
+          python3 scripts/dsv_patcher.py \
+            --mode "${{ github.event.inputs.mode }}" \
+            --android-version "${{ github.event.inputs.android_version }}" \
+            --java-heap "${{ github.event.inputs.java_heap }}" \
+            --input-dir input \
+            --output-dir output \
+            --baksmali tools/baksmali.jar \
+            --smali tools/smali.jar
+
+      - name: Empacotar resultado em ZIP (se ainda não existir .zip)
+        run: |
+          cd output
+          if ! ls *.zip >/dev/null 2>&1; then
+            zip -r "patched_${{ github.event.inputs.mode }}_android${{ github.event.inputs.android_version }}.zip" .
+          fi
+          ls -la
+
+      - name: Publicar ZIP na Release para download direto
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          if [ -n "$RELEASE_TAG" ]; then
+            gh release upload "$RELEASE_TAG" output/*.zip --clobber
+          fi
