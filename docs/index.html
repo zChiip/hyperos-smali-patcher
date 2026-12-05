@@ -390,21 +390,32 @@
       return data;
     }
 
-    async function uploadReleaseAsset(token, uploadUrlTemplate, file, cleanName) {
+    function uploadReleaseAsset(token, uploadUrlTemplate, file, cleanName) {
       const uploadBase = uploadUrlTemplate.replace(/\{\?.*\}/, "");
       const url = `${uploadBase}?name=${encodeURIComponent(cleanName)}`;
-      const res = await fetch(url, {
-        method: "POST",
-        headers: ghHeaders(token, {
-          "Content-Type": file.type || "application/octet-stream"
-        }),
-        body: file
+
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", url, true);
+        xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+        xhr.setRequestHeader("Accept", "application/vnd.github+json");
+        xhr.responseType = "json";
+
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(xhr.response || {});
+          } else {
+            const errBody = xhr.response ? JSON.stringify(xhr.response) : xhr.responseText;
+            reject(new Error(`Falha ao enviar ${cleanName} (${xhr.status}): ${errBody}`));
+          }
+        };
+
+        xhr.onerror = () => {
+          reject(new Error(`Falha de rede ao enviar ${cleanName} para uploads.github.com.`));
+        };
+
+        xhr.send(file);
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(`Falha ao enviar ${cleanName} (${res.status}): ${JSON.stringify(data)}`);
-      }
-      return data;
     }
 
     async function dispatchWorkflow(token, branchVal, inputs) {
