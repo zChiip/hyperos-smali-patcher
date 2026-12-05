@@ -49,6 +49,14 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Baixar baksmali.jar e smali.jar oficiais
+        run: |
+          mkdir -p tools
+          curl -fSL "https://github.com/baksmali/smali/releases/download/v3.0.10/baksmali-3.0.10-fat.jar" -o tools/baksmali.jar
+          curl -fSL "https://github.com/baksmali/smali/releases/download/v3.0.10/smali-3.0.10-fat.jar" -o tools/smali.jar
+          java -jar tools/baksmali.jar --version
+          java -jar tools/smali.jar --version
+
       - name: Executar dsv_patcher.py
         env:
           PATCH_MODE: ${{ inputs.patch_mode }}
@@ -56,6 +64,8 @@ jobs:
           JAVA_HEAP: ${{ inputs.java_heap }}
           INPUT_DIR: input_files
           OUTPUT_DIR: output_release
+          BAKSMALI_JAR: tools/baksmali.jar
+          SMALI_JAR: tools/smali.jar
         run: |
           mkdir -p "$OUTPUT_DIR"
           python3 scripts/dsv_patcher.py \
