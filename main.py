@@ -201,8 +201,8 @@ async def get_workflow_status(tag: str, ref: str = "main"):
                 for job in jobs_data:
                     for st in job.get("steps", []):
                         st_status = st.get("status")
-                        st_conclusion = st.get("conclusion")
-                        if st_status == "queued":
+                        st_conclusion = (st.get("conclusion") or "").lower()
+                        if st_status == "queued" or (st_status != "completed" and not st_conclusion and st_status != "in_progress"):
                             continue
                         if st_status == "in_progress":
                             badge = "RUNNING"
@@ -210,8 +210,10 @@ async def get_workflow_status(tag: str, ref: str = "main"):
                             badge = "OK"
                         elif st_conclusion == "skipped":
                             badge = "SKIP"
-                        else:
+                        elif st_conclusion in ("failure", "cancelled", "timed_out"):
                             badge = "ERRO"
+                        else:
+                            continue
                         steps_summary.append({
                             "name": st.get("name", "Etapa"),
                             "status": st_status,
