@@ -50,6 +50,31 @@
     input[type="file"] {
       padding: 10px;
     }
+    .token-row {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .token-row input {
+      margin-bottom: 0;
+      flex: 1;
+    }
+    .mini-btn {
+      width: auto;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid #374151;
+      background: #262930;
+      color: #e5e7eb;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .token-status {
+      margin-bottom: 14px;
+      font-size: 0.78rem;
+      color: #9ca3af;
+    }
     .hint-box {
       margin-bottom: 14px;
       padding: 12px;
@@ -63,7 +88,7 @@
     .hint-box strong {
       color: #93c5fd;
     }
-    button {
+    button.primary-btn {
       width: 100%;
       padding: 13px;
       border: 0;
@@ -135,6 +160,14 @@
     <h1>HyperOS Smali Patcher</h1>
     <p class="sub">Escolha o patch, selecione os arquivos no dispositivo e inicie o processo direto.</p>
 
+    <label for="githubToken">Token do GitHub (salvo localmente no navegador)</label>
+    <div class="token-row">
+      <input id="githubToken" type="password" placeholder="github_pat_..." autocomplete="off" />
+      <button id="toggleTokenBtn" class="mini-btn" type="button">Mostrar</button>
+      <button id="clearTokenBtn" class="mini-btn" type="button">Limpar</button>
+    </div>
+    <div id="tokenStatus" class="token-status">Nenhum token salvo neste navegador.</div>
+
     <label for="patchMode">Modo do patch</label>
     <select id="patchMode">
       <option value="dsv16" selected>Disable Signature Verification (Android 16 / 17)</option>
@@ -159,7 +192,7 @@
     <label for="filesInput">Arquivos (.jar, .apk, .zip)</label>
     <input id="filesInput" type="file" multiple accept=".jar,.apk,.zip" />
 
-    <button id="runBtn" type="button">Executar automação</button>
+    <button id="runBtn" class="primary-btn" type="button">Executar automação</button>
 
     <div id="monitor" class="monitor-box">
       <span class="muted">Aguardando execução...</span>
@@ -168,6 +201,7 @@
 
   <script>
     const BACKEND_URL = "https://hyperos-smali-patcher-1.onrender.com";
+    const TOKEN_STORAGE_KEY = "hyperos_patcher_gh_token";
 
     const MODE_REQUIREMENTS = {
       dsv16: {
@@ -216,11 +250,61 @@
       }
     };
 
+    const githubTokenEl = document.getElementById("githubToken");
+    const toggleTokenBtn = document.getElementById("toggleTokenBtn");
+    const clearTokenBtn = document.getElementById("clearTokenBtn");
+    const tokenStatusEl = document.getElementById("tokenStatus");
     const patchModeEl = document.getElementById("patchMode");
     const reqHintEl = document.getElementById("reqHint");
     const filesInputEl = document.getElementById("filesInput");
     const runBtn = document.getElementById("runBtn");
     const monitorEl = document.getElementById("monitor");
+
+    function updateTokenStatus() {
+      const val = githubTokenEl.value.trim();
+      if (val) {
+        tokenStatusEl.textContent = "Token carregado neste navegador (salvo automaticamente ao executar).";
+      } else {
+        tokenStatusEl.textContent = "Cole seu token github_pat_... uma vez; ele ficará salvo no navegador.";
+      }
+    }
+
+    function loadSavedToken() {
+      try {
+        const saved = localStorage.getItem(TOKEN_STORAGE_KEY);
+        if (saved) {
+          githubTokenEl.value = saved;
+        }
+      } catch (_) {}
+      updateTokenStatus();
+    }
+
+    function saveToken(token) {
+      try {
+        if (token) {
+          localStorage.setItem(TOKEN_STORAGE_KEY, token);
+        } else {
+          localStorage.removeItem(TOKEN_STORAGE_KEY);
+        }
+      } catch (_) {}
+      updateTokenStatus();
+    }
+
+    githubTokenEl.addEventListener("input", () => {
+      saveToken(githubTokenEl.value.trim());
+    });
+
+    toggleTokenBtn.addEventListener("click", () => {
+      const isPassword = githubTokenEl.type === "password";
+      githubTokenEl.type = isPassword ? "text" : "password";
+      toggleTokenBtn.textContent = isPassword ? "Ocultar" : "Mostrar";
+    });
+
+    clearTokenBtn.addEventListener("click", () => {
+      githubTokenEl.value = "";
+      saveToken("");
+      githubTokenEl.focus();
+    });
 
     function escapeHtml(str) {
       return String(str)
@@ -278,7 +362,7 @@
       a.remove();
     }
 
-    async function waitAndDownload(tag, ref, baseLines) {
+    async function waitAndDownload(tag, ref, baseLines, headers) {
       const intervalMs = 4000;
       const maxAttempts = 150;
 
@@ -286,7 +370,7 @@
         await new Promise((r) => setTimeout(r, intervalMs));
 
         const query = new URLSearchParams({ tag, ref: ref || "main" });
-        const resp = await fetch(`${BACKEND_URL}/status?${query.toString()}`);
+        const resp = await fetch(`${BACKEND_URL}/status?${query.toString()}`, { headers });
         if (!resp.ok) continue;
 
         const st = await resp.json();
@@ -336,8 +420,10 @@
 
     patchModeEl.addEventListener("change", renderModeHint);
     renderModeHint();
+    loadSavedToken();
 
     runBtn.addEventListener("click", async () => {
+      const token = githubTokenEl.value.trim();
       const patchMode = patchModeEl.value.trim();
       const cfg = getModeConfig(patchMode);
       const modeTitle = cfg.label;
@@ -345,6 +431,16 @@
       const javaHeap = document.getElementById("javaHeap").value.trim();
       const branchVal = document.getElementById("branch").value.trim() || "main";
       const files = Array.from(filesInputEl.files || []);
+
+      if (!token) {
+        renderLines([
+          { htmlText: "<strong>Informe o token do GitHub (github_pat_...) antes de executar.</strong>", badge: "ERRO" }
+        ]);
+        githubTokenEl.focus();
+        return;
+      }
+
+      saveToken(token);
 
       if (files.length === 0) {
         renderLines([
@@ -399,14 +495,21 @@
       formData.append("android_version", androidVersion || "17");
       formData.append("java_heap", javaHeap || "2048m");
       formData.append("ref", branchVal);
+      formData.append("github_token", token);
       for (const file of files) {
         const cleanName = normalizeFileName(file.name, cfg);
         formData.append("files", file, cleanName);
       }
 
+      const authHeaders = {
+        Authorization: `Bearer ${token}`,
+        "X-GitHub-Token": token
+      };
+
       try {
         const res = await fetch(`${BACKEND_URL}/dispatch-upload`, {
           method: "POST",
+          headers: authHeaders,
           body: formData
         });
         const data = await res.json().catch(() => ({}));
@@ -423,7 +526,7 @@
           { htmlText: `Workflow disparado (tag: <strong>${escapeHtml(data.tag)}</strong>)`, badge: "OK" }
         ];
         renderLines(readyLines);
-        await waitAndDownload(data.tag, branchVal, readyLines);
+        await waitAndDownload(data.tag, branchVal, readyLines, authHeaders);
       } catch (err) {
         renderLines([
           progressLines[0],
