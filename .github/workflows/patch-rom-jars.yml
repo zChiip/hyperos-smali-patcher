@@ -1,127 +1,56 @@
-name: Patch ROM Jars
-
-run-name: Patch ${{ inputs.patch_mode }} (${{ inputs.input_tag }})
-
-on:
-  workflow_dispatch:
-    inputs:
-      patch_mode:
-        description: "Modo do patch (ex: dsv16, sysfix, fpsprops, devicelevel, oneplus_clock, fix_notif_delay)"
-        required: true
-        default: "dsv16"
-        type: string
-      android_version:
-        description: "Versão do Android"
-        required: true
-        default: "17"
-        type: string
-      input_tag:
-        description: "Tag da release temporária com os arquivos de entrada"
-        required: true
-        type: string
-      java_heap:
-        description: "Heap da JVM (ex: 2048m)"
-        required: false
-        default: "2048m"
-        type: string
-
-permissions:
-  contents: write
-  actions: read
-
-jobs:
-  patch:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repositório
-        uses: actions/checkout@v4
-
-      - name: Baixar arquivos da release de entrada
-        env:
-          GH_TOKEN: ${{ github.token }}
-          INPUT_TAG: ${{ inputs.input_tag }}
-        run: |
-          mkdir -p input_files
-          gh release download "$INPUT_TAG" -R "${{ github.repository }}" -D input_files
-
-      - name: Configurar Python e Java
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Baixar baksmali.jar e smali.jar oficiais
-        run: |
-          mkdir -p tools
-          python3 - <<'EOF'
-          import json
-          import urllib.request
-
-          req = urllib.request.Request(
-              "https://api.github.com/repos/baksmali/smali/releases/latest",
-              headers={"User-Agent": "github-actions-patcher"},
-          )
-          with urllib.request.urlopen(req, timeout=30) as resp:
-              data = json.loads(resp.read().decode("utf-8"))
-
-          assets = data.get("assets", [])
-          baksmali_url = None
-          smali_url = None
-
-          for a in assets:
-              name = a.get("name", "").lower()
-              url = a.get("browser_download_url", "")
-              if name.endswith(".jar") and "baksmali" in name and not baksmali_url:
-                  baksmali_url = url
-              elif name.endswith(".jar") and "smali" in name and "baksmali" not in name and not smali_url:
-                  smali_url = url
-
-          if not baksmali_url or not smali_url:
-              raise RuntimeError(f"JARs nao encontrados na release: {[a.get('name') for a in assets]}")
-
-          for dest, url in [("tools/baksmali.jar", baksmali_url), ("tools/smali.jar", smali_url)]:
-              print(f"Baixando {url} -> {dest}")
-              with urllib.request.urlopen(url, timeout=60) as r, open(dest, "wb") as f:
-                  f.write(r.read())
-          EOF
-          java -jar tools/baksmali.jar --version
-          java -jar tools/smali.jar --version
-
-      - name: Executar dsv_patcher.py
-        env:
-          PATCH_MODE: ${{ inputs.patch_mode }}
-          ANDROID_VERSION: ${{ inputs.android_version }}
-          JAVA_HEAP: ${{ inputs.java_heap }}
-          INPUT_DIR: input_files
-          OUTPUT_DIR: output_release
-          BAKSMALI_JAR: tools/baksmali.jar
-          SMALI_JAR: tools/smali.jar
-        run: |
-          mkdir -p "$OUTPUT_DIR"
-          python3 scripts/dsv_patcher.py \
-            --mode "$PATCH_MODE" \
-            --android-version "$ANDROID_VERSION" \
-            --input-dir "$INPUT_DIR" \
-            --output-dir "$OUTPUT_DIR" \
-            --java-heap "$JAVA_HEAP"
-
-      - name: Empacotar resultado em ZIP (se ainda não existir .zip)
-        run: |
-          mkdir -p output_release
-          if ls *.zip 1>/dev/null 2>&1; then
-            mv *.zip output_release/
-          elif ls input_files/out/*.zip 1>/dev/null 2>&1; then
-            mv input_files/out/*.zip output_release/
-          elif ! ls output_release/*.zip 1>/dev/null 2>&1; then
-            zip -j "output_release/patched_${{ inputs.patch_mode }}_${{ inputs.input_tag }}.zip" output_release/*
-          fi
-
-      - name: Publicar ZIP na Release para download direto
-        if: success()
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: out-${{ inputs.input_tag }}
-          name: Patched Output (${{ inputs.input_tag }})
-          prerelease: true
-          files: output_release/*.zip
+- name: Baixar baksmali.jar e smali.jar oficiais
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - << 'EOF'
+          import json
+          import os
+          import urllib.request
+
+          token = os.environ.get("GITHUB_TOKEN", "").strip()
+          headers = {
+              "User-Agent": "hyperos-smali-patcher",
+              "Accept": "application/vnd.github+json",
+          }
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
+
+          def fetch_json(url):
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          def download_file(url, out_path):
+              dl_headers = {"User-Agent": "hyperos-smali-patcher"}
+              req = urllib.request.Request(url, headers=dl_headers)
+              with urllib.request.urlopen(req, timeout=60) as resp, open(out_path, "wb") as f:
+                  f.write(resp.read())
+
+          os.makedirs("tools", exist_ok=True)
+          release = fetch_json("https://api.github.com/repos/iBotPeaches/smali/releases/latest")
+
+          baksmali_url = None
+          smali_url = None
+          for asset in release.get("assets", []):
+              name = asset.get("name", "")
+              dl = asset.get("browser_download_url", "")
+              if name.startswith("baksmali-") and name.endswith(".jar") and not baksmali_url:
+                  baksmali_url = dl
+              elif name.startswith("smali-") and name.endswith(".jar") and not smali_url:
+                  smali_url = dl
+
+          if not baksmali_url or not smali_url:
+              raise RuntimeError("Não foi possível localizar baksmali.jar e smali.jar na release.")
+
+          print(f"Baixando baksmali: {baksmali_url}")
+          download_file(baksmali_url, "tools/baksmali.jar")
+
+          print(f"Baixando smali: {smali_url}")
+          download_file(smali_url, "tools/smali.jar")
+
+          for path in ("tools/baksmali.jar", "tools/smali.jar"):
+              size = os.path.getsize(path)
+              print(f"{path}: {size} bytes")
+              if size < 100000:
+                  raise RuntimeError(f"Arquivo inválido ou corrompido: {path}")
+          EOF
